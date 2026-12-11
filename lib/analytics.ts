@@ -24,8 +24,10 @@ export const catPt = (c: string) => PT[c] || c;
 
 /** Movimentações que não são gasto/renda real (evita contar duas vezes). */
 const INTERNAL = /same person transfer|entre contas próprias|^investimentos$|renda fixa|renda variável|credit card payment|^investments$|fixed income|variable income|investment|mesma titularidade|pagamento de fatura|resgate|aplica/i;
+const INTERNAL_DESC = /PAGAMENTO FATURA|PAGTO FATURA|PGTO FATURA|PAG FATURA|FATURA CARTAO|MESMA TITULARIDADE|ENTRE CONTAS|APLICACAO|APLICAÇÃO|RESGATE|\bRDB\b|CAIXINHA|PORQUINHO|COFRINHO|TESOURO DIRETO|POUPANCA AUTOMATICA/i;
 export function isInternal(t: Transaction) {
-  return INTERNAL.test(t.category) || /PAGAMENTO FATURA|PAGTO FATURA|MESMA TITULARIDADE/i.test(t.description);
+  if (t.internal !== undefined && t.originalCategory === undefined) return t.internal;
+  return INTERNAL.test(t.category) || INTERNAL_DESC.test(t.description) || /PAGAMENTO FATURA|PAGTO FATURA|MESMA TITULARIDADE/i.test(t.description);
 }
 
 // ---------- datas ----------

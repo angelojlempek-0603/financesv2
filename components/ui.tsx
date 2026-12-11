@@ -3,11 +3,23 @@
 import { brl, catPt } from "@/lib/analytics";
 import type { Transaction } from "@/lib/types";
 
+// cores dos gráficos por tema: violeta (entradas), vinho (saídas/gastos), rosé, âmbar.
+// Validadas para daltonismo e contraste nos dois modos.
+let chartTheme: "light" | "dark" = "dark";
+export const setChartTheme = (t: "light" | "dark") => { chartTheme = t; };
+const PAL = {
+  light: { s1: "#5b4bd6", s2: "#9c2f52", s3: "#e07a93", s4: "#b07a12", grid: "#ece2e3", axis: "#7d6a6e", cursor: "rgba(90,26,43,.06)", ring: "#ffffff" },
+  dark: { s1: "#8b7cf0", s2: "#b13c63", s3: "#e07591", s4: "#d28e05", grid: "#33252a", axis: "#a08c91", cursor: "rgba(255,255,255,.05)", ring: "#21151a" },
+};
 export const C = {
-  s1: "#338ced", // entradas / série 1
-  s2: "#e76624", // saídas / série 2
-  grid: "#2c2c2c",
-  axis: "#9c9c9c",
+  get s1() { return PAL[chartTheme].s1; },
+  get s2() { return PAL[chartTheme].s2; },
+  get s3() { return PAL[chartTheme].s3; },
+  get s4() { return PAL[chartTheme].s4; },
+  get grid() { return PAL[chartTheme].grid; },
+  get axis() { return PAL[chartTheme].axis; },
+  get cursor() { return PAL[chartTheme].cursor; },
+  get ring() { return PAL[chartTheme].ring; },
 };
 
 // ---------------- componentes de apoio ----------------
@@ -45,7 +57,7 @@ export function ChartTip({ active, payload, label }: any) {
   );
 }
 
-export const axisProps = { stroke: C.axis, fontSize: 11, tickLine: false, axisLine: false } as const;
+export const axisProps = { get stroke() { return C.axis; }, fontSize: 11, tickLine: false, axisLine: false, fontFamily: "inherit" };
 export const yFmt = (v: number) => (Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : String(Math.round(v)));
 
 export function HBars({ rows, max, onClick }: { rows: { label: string; value: number; sub?: string }[]; max?: number; onClick?: (label: string) => void }) {
@@ -80,5 +92,40 @@ export function TxRow({ t, accName, onClick }: { t: Transaction; accName?: strin
       </div>
       <b className={t.amount > 0 ? "pos" : ""}>{t.amount > 0 ? "+" : ""}{brl(t.amount)}</b>
     </button>
+  );
+}
+
+/** Valor em destaque: "R$" pequeno, reais grandes, centavos menores. */
+export function Money({ v, className = "" }: { v: number; className?: string }) {
+  const neg = v < 0;
+  const [int, cents] = Math.abs(v).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).split(",");
+  return (
+    <div className={`money ${className}`} aria-label={brl(v)}>
+      {neg && <span className="m-sign">−</span>}
+      <span className="m-cur">R$</span>
+      <span className="m-int">{int}</span>
+      <span className="m-cents">,{cents}</span>
+    </div>
+  );
+}
+
+/** Linha fina do saldo ao longo do tempo, para o topo do Resumo. */
+export function Spark({ values, labels }: { values: number[]; labels?: [string, string] }) {
+  if (values.length < 2) return null;
+  const w = 300, h = 56, pad = 3;
+  const min = Math.min(...values), max = Math.max(...values);
+  const span = max - min || 1;
+  const pts = values.map((v, i) => [pad + (i * (w - pad * 2)) / (values.length - 1), pad + (1 - (v - min) / span) * (h - pad * 2)]);
+  const d = pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("");
+  const last = pts[pts.length - 1];
+  return (
+    <div className="spark">
+      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden="true">
+        <path d={`${d}L${last[0]},${h}L${pts[0][0]},${h}Z`} className="spark-area" />
+        <path d={d} className="spark-line" vectorEffect="non-scaling-stroke" />
+      </svg>
+      <i className="spark-dot" style={{ left: `${(last[0] / w) * 100}%`, top: `${(last[1] / h) * 100}%` }} />
+      {labels && <div className="spark-l"><span>{labels[0]}</span><span>{labels[1]}</span></div>}
+    </div>
   );
 }

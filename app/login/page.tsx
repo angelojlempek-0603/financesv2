@@ -1,27 +1,50 @@
+import { redirect } from "next/navigation";
 import BioLogin from "@/components/BioLogin";
+import PasswordField from "@/components/PasswordField";
+import { ILock, Logo } from "@/components/icons";
+import { isAuthed } from "@/lib/auth";
 import { getPasskeys } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
 export default async function Login({ searchParams }: { searchParams: Promise<{ erro?: string }> }) {
   const { erro } = await searchParams;
+  // já está logado (ex.: gesto de voltar do celular): volta direto para o app
+  if (await isAuthed()) redirect("/");
   const hasBio = (await getPasskeys().catch(() => [])).length > 0;
+  const hour = Number(new Date().toLocaleString("en-US", { hour: "numeric", hour12: false, timeZone: "America/Sao_Paulo" }));
+  const hello = hour < 5 ? "Boa noite" : hour < 12 ? "Bom dia" : hour < 18 ? "Boa tarde" : "Boa noite";
   return (
     <main className="login">
-      <div className="card login-card">
-        <div className="logo">◐</div>
-        <h1>Minhas Finanças</h1>
-        {hasBio && <BioLogin />}
-        <details open={!hasBio || Boolean(erro)} className="pw">
-          {hasBio && <summary className="muted small">Entrar com senha</summary>}
-          <form method="post" action="/api/login" className="login-form">
-            {!hasBio && <p className="muted">Digite a senha do app</p>}
-            <input type="password" name="password" placeholder="Senha" autoComplete="current-password" required autoFocus={!hasBio} />
-            {erro && <p className="err">Senha incorreta</p>}
-            <button type="submit" className="btn primary">Entrar</button>
-          </form>
-        </details>
+      <div className="login-grid" aria-hidden="true">
+        {Array.from({ length: 35 }, (_, i) => <i key={i} className={i === 17 ? "today" : ""} style={{ opacity: i === 17 ? 1 : ((i * 37) % 11) / 16 + 0.08 }} />)}
       </div>
+      <section className="login-panel">
+        <Logo size={52} />
+        <p className="login-hello">{hello}</p>
+        <h1>Minhas Finanças</h1>
+        <p className="login-sub">Contas, cartões e investimentos num lugar só.</p>
+        {hasBio && <BioLogin />}
+        {hasBio ? (
+          <details open={Boolean(erro)} className="pw">
+            <summary>Entrar com senha</summary>
+            <LoginForm erro={Boolean(erro)} />
+          </details>
+        ) : (
+          <LoginForm erro={Boolean(erro)} autoFocus />
+        )}
+        <p className="login-foot"><ILock size={14} /> Só leitura: o app não movimenta nada nos seus bancos.</p>
+      </section>
     </main>
+  );
+}
+
+function LoginForm({ erro, autoFocus }: { erro: boolean; autoFocus?: boolean }) {
+  return (
+    <form method="post" action="/api/login" className="login-form">
+      <PasswordField autoFocus={autoFocus} />
+      {erro && <p className="err" role="alert">Senha incorreta. Confira maiúsculas e espaços.</p>}
+      <button type="submit" className="btn primary">Entrar</button>
+    </form>
   );
 }

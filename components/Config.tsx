@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { startRegistration } from "@simplewebauthn/browser";
 import type { FinanceData } from "@/lib/types";
 import { DEFAULT_SETTINGS, type ManualBill, type Settings, type SyncStatus } from "@/lib/settings";
-import { cardCycle } from "@/lib/forecast";
+import { cardCycle, cardForecast, cashForecast } from "@/lib/forecast";
 import { brl, lastMonths, spendByCategory } from "@/lib/analytics";
 
 const numOrUndef = (v: string) => (v === "" ? undefined : Math.min(31, Math.max(1, Number(v))));
@@ -134,6 +134,23 @@ export default function Config({ data, settings, setSettings, syncStatus, onClos
         </div>
       </section>
 
+      <ForecastAdjust data={data} settings={settings} setSettings={setSettings} />
+
+      {(settings.rules || []).length > 0 && (
+        <section className="card">
+          <h2>Regras de categoria</h2>
+          <p className="muted xsmall">Criadas ao marcar "Aplicar a todas as transações parecidas". Valem também para as próximas.</p>
+          <ul className="list">
+            {settings.rules.map((r) => (
+              <li key={r.key}>
+                <div><b>{r.key}</b><span className="muted xsmall">→ {r.category}</span></div>
+                <button className="link" onClick={() => setSettings((s) => ({ ...s, rules: s.rules.filter((x) => x.key !== r.key) }))}>remover</button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <section className="card">
         <h2>Renda mensal esperada</h2>
         <p className="muted xsmall">Opcional. Se vazio, a previsão usa as entradas recorrentes detectadas (salário etc.).</p>
@@ -257,6 +274,35 @@ function Biometria() {
           {msg && <p className="small">{msg}</p>}
         </>
       )}
+    </section>
+  );
+}
+
+function ForecastAdjust({ data, settings, setSettings }: { data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void }) {
+  const cards = useMemo(() => cardForecast(data, { ...settings, cardAvgOverride: {} }, 2), [data, settings]);
+  const varDetected = useMemo(() => cashForecast(data, { ...settings, bankVarOverride: undefined }).varDetected, [data, settings]);
+  const setCardAvg = (id: string, v: string) =>
+    setSettings((s) => {
+      const o = { ...(s.cardAvgOverride || {}) };
+      if (v === "") delete o[id];
+      else o[id] = Number(v);
+      return { ...s, cardAvgOverride: o };
+    });
+  return (
+    <section className="card">
+      <h2>Ajustes da previsão</h2>
+      <p className="muted xsmall">Se a previsão estiver alta ou baixa, corrija aqui. Vazio = usa a média calculada (mostrada no campo).</p>
+      {cards.map((c) => (
+        <label key={c.account.id} className="field" style={{ marginTop: 10 }}>
+          Gasto médio por fatura · {c.account.name} (sem parcelas)
+          <input type="number" inputMode="decimal" placeholder={`calculado: ${brl(c.detectedAvg)}`} value={settings.cardAvgOverride?.[c.account.id] ?? ""} onChange={(e) => setCardAvg(c.account.id, e.target.value)} />
+        </label>
+      ))}
+      <label className="field" style={{ marginTop: 10 }}>
+        Outros gastos da conta por mês (PIX a terceiros, débitos, saques)
+        <input type="number" inputMode="decimal" placeholder={`calculado: ${brl(varDetected)}`} value={settings.bankVarOverride ?? ""}
+          onChange={(e) => setSettings((s) => ({ ...s, bankVarOverride: e.target.value === "" ? undefined : Number(e.target.value) }))} />
+      </label>
     </section>
   );
 }

@@ -10,22 +10,25 @@ import {
   monthKey, monthLabel, pct, spendByCategory, topMerchants,
 } from "@/lib/analytics";
 import Previsao from "./Previsao";
+import { IAuto, ICalendar, ICard, IForecast, IGear, IHome, IInvest, ILock, ILogout, IMoon, IPie, IRefresh, ISun, Logo } from "./icons";
+import { useTheme, type ThemeMode } from "@/lib/theme";
 import Config from "./Config";
 import Calendario from "./Calendario";
 import TxEditor from "./TxEditor";
 import { useSettings, type Settings } from "@/lib/settings";
-import { cardForecast, keyOf } from "@/lib/forecast";
+import { cardForecast, descKey, keyOf } from "@/lib/forecast";
+import { markTransfers } from "@/lib/transfers";
 import { buildInsights } from "@/lib/insights";
-import { C, ChartTip, HBars, Skeleton, Stat, TxRow, axisProps, yFmt } from "./ui";
+import { Money, Spark, setChartTheme, C, ChartTip, HBars, Skeleton, Stat, TxRow, axisProps, yFmt } from "./ui";
 
 type Tab = "resumo" | "gastos" | "cartoes" | "previsao" | "invest" | "extrato" | "config";
-const TABS: { id: Exclude<Tab, "config">; label: string; icon: string }[] = [
-  { id: "resumo", label: "Resumo", icon: "◐" },
-  { id: "gastos", label: "Gastos", icon: "▤" },
-  { id: "cartoes", label: "Cartões", icon: "▭" },
-  { id: "previsao", label: "Previsão", icon: "◷" },
-  { id: "invest", label: "Investim.", icon: "↗" },
-  { id: "extrato", label: "Extrato", icon: "≡" },
+const TABS: { id: Exclude<Tab, "config">; label: string; Icon: (p: { size?: number }) => React.ReactElement }[] = [
+  { id: "resumo", label: "Resumo", Icon: IHome },
+  { id: "gastos", label: "Gastos", Icon: IPie },
+  { id: "cartoes", label: "Cartões", Icon: ICard },
+  { id: "previsao", label: "Previsão", Icon: IForecast },
+  { id: "invest", label: "Carteira", Icon: IInvest },
+  { id: "extrato", label: "Extrato", Icon: ICalendar },
 ];
 
 
@@ -38,6 +41,10 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
   const [extratoFilter, setExtratoFilter] = useState<{ category?: string; months?: string[] }>({});
   const [toast, setToast] = useState<string | null>(null);
   const [settings, setSettings, syncStatus] = useSettings();
+  const theme = useTheme();
+  setChartTheme(theme.resolved);
+  const nextTheme: Record<ThemeMode, ThemeMode> = { auto: "light", light: "dark", dark: "auto" };
+  const themeLabel = { auto: "Tema automático", light: "Tema claro", dark: "Tema escuro" }[theme.mode];
   const [editTx, setEditTx] = useState<Transaction | null>(null);
   const [checking, setChecking] = useState(false);
 
@@ -46,19 +53,40 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
     if (!data) return data;
     const hidden = new Set(settings.hiddenAccounts);
     const { notes, catOverride } = settings;
+    const rules = new Map((settings.rules || []).map((r) => [r.key, r.category]));
+    const accounts = data.accounts.filter((a) => !hidden.has(a.id));
+    const txs = data.transactions
+      .filter((t) => !hidden.has(t.accountId))
+      .map((t) => {
+        // prioridade: escolha feita na transação > regra para descrições parecidas > Pluggy
+        const cat = catOverride[t.id] || (rules.size ? rules.get(descKey(t.merchant || t.description)) : undefined);
+        if (!notes[t.id] && !cat) return t;
+        return { ...t, note: notes[t.id], category: cat || t.category, originalCategory: cat ? t.category : undefined };
+      });
     return {
       ...data,
-      accounts: data.accounts.filter((a) => !hidden.has(a.id)),
-      transactions: data.transactions
-        .filter((t) => !hidden.has(t.accountId))
-        .map((t) =>
-          notes[t.id] || catOverride[t.id]
-            ? { ...t, note: notes[t.id], category: catOverride[t.id] || t.category, originalCategory: catOverride[t.id] ? t.category : undefined }
-            : t),
+      accounts,
+      transactions: markTransfers(txs, accounts),
       bills: data.bills.filter((b) => !hidden.has(b.accountId)),
     };
-  }, [data, settings.hiddenAccounts, settings.notes, settings.catOverride]);
-  const go = (t: Tab) => { setTab(t); window.scrollTo({ top: 0 }); };
+  }, [data, settings.hiddenAccounts, settings.notes, settings.catOverride, settings.rules]);
+  // cada aba entra no histórico (#aba): o gesto de voltar do celular volta para a aba anterior, não para o login
+  const go = (t: Tab) => {
+    if (t !== tab) history.pushState(history.state, "", `#${t}`);
+    setTab(t);
+    window.scrollTo({ top: 0 });
+  };
+  useEffect(() => {
+    const fromHash = () => {
+      const h = location.hash.slice(1) as Tab;
+      setTab(TABS.some((x) => x.id === h) || h === "config" ? h : "resumo");
+      window.scrollTo({ top: 0 });
+    };
+    if (location.hash) fromHash();
+    const onPop = () => fromHash();
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   const load = useCallback(async (force = false) => {
     setLoading(true);
@@ -120,26 +148,37 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
   return (
     <div className="app">
       <header className="top">
-        <div>
-          <h1>Minhas Finanças</h1>
-          {data && (
-            <p className="muted small">
-              {data.demo ? "Modo demonstração · dados fictícios" : `Atualizado ${new Date(data.fetchedAt).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}`}
-            </p>
-          )}
+        <div className="brand">
+          <Logo size={34} />
+          <div>
+            <h1>Minhas Finanças</h1>
+            {data && (
+              <p className="sync">
+                <i className={data.demo ? "dot demo" : "dot"} />
+                {data.demo ? "Dados de demonstração" : `Atualizado ${new Date(data.fetchedAt).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}`}
+              </p>
+            )}
+          </div>
         </div>
         <div className="top-actions">
-          <button className="btn ghost" onClick={() => go("config")} aria-label="Configurações">⚙</button>
-          <button className="btn ghost" onClick={() => load(true)} disabled={loading} aria-label="Recarregar">{loading ? "…" : "↻"}</button>
+          <button className="icon-btn" onClick={() => theme.setMode(nextTheme[theme.mode])} aria-label={themeLabel} title={themeLabel}>
+            {theme.mode === "auto" ? <IAuto size={20} /> : theme.mode === "light" ? <ISun size={20} /> : <IMoon size={20} />}
+          </button>
+          <button className={`icon-btn ${loading ? "spin" : ""}`} onClick={() => load(true)} disabled={loading} aria-label="Recarregar dados" title="Recarregar dados">
+            <IRefresh size={20} />
+          </button>
+          <button className={`icon-btn ${tab === "config" ? "on" : ""}`} onClick={() => go("config")} aria-label="Configurações" title="Configurações">
+            <IGear size={20} />
+          </button>
           {canLogout && (
             <form method="post" action="/api/logout">
-              <button className="btn ghost small" aria-label="Sair">Sair</button>
+              <button className="icon-btn" aria-label="Sair" title="Sair"><ILogout size={20} /></button>
             </form>
           )}
         </div>
       </header>
 
-      {checking && <div className="lock">🔒</div>}
+      {checking && <div className="lock"><ILock size={36} /></div>}
       {toast && <div className="toast">{toast}</div>}
       {error && (
         <div className="card err-card">
@@ -183,9 +222,9 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
 
       <nav className="tabbar">
         {TABS.map((t) => (
-          <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => go(t.id)}>
-            <span className="ti">{t.icon}</span>
-            <span>{t.label}</span>
+          <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => go(t.id)} aria-current={tab === t.id ? "page" : undefined}>
+            <span className="ti"><t.Icon size={21} /></span>
+            <span className="tl">{t.label}</span>
           </button>
         ))}
       </nav>
@@ -217,8 +256,9 @@ function Resumo({ data, settings, onSync, goPrev }: { data: FinanceData; setting
   return (
     <>
       <section className="card hero">
-        <span className="muted small">Patrimônio líquido</span>
-        <div className="hero-n">{brl(patrimonio)}</div>
+        <span className="hero-k">Patrimônio líquido</span>
+        <Money v={patrimonio} className="hero-n" />
+        <Spark values={bal.map((b) => b.saldo)} labels={[`saldo em contas · ${monthLabel(bal[0].month, true)}`, "hoje"]} />
         <div className="stats3">
           <Stat label="Em contas" value={brl(emConta, true)} />
           <Stat label="Investido" value={brl(investido, true)} />
@@ -296,8 +336,8 @@ function Resumo({ data, settings, onSync, goPrev }: { data: FinanceData; setting
               <CartesianGrid vertical={false} stroke={C.grid} />
               <XAxis dataKey="label" {...axisProps} interval={0} fontSize={10} />
               <YAxis {...axisProps} tickFormatter={yFmt} width={34} />
-              <Tooltip content={<ChartTip />} cursor={{ fill: "rgba(255,255,255,.05)", stroke: "none" }} />
-              <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12, color: "#efefef" }} />
+              <Tooltip content={<ChartTip />} cursor={{ fill: C.cursor, stroke: "none" }} />
+              <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12 }} />
               <Bar animationDuration={500} dataKey="entradas" name="Entradas" fill={C.s1} radius={[4, 4, 0, 0]} />
               <Bar animationDuration={500} dataKey="saidas" name="Saídas" fill={C.s2} radius={[4, 4, 0, 0]} />
             </BarChart>
@@ -314,8 +354,8 @@ function Resumo({ data, settings, onSync, goPrev }: { data: FinanceData; setting
               <CartesianGrid vertical={false} stroke={C.grid} />
               <XAxis dataKey="label" {...axisProps} interval={1} />
               <YAxis {...axisProps} tickFormatter={yFmt} width={34} domain={["auto", "auto"]} />
-              <Tooltip content={<ChartTip />} cursor={{ stroke: "#555" }} />
-              <Line animationDuration={500} dataKey="saldo" name="Saldo" stroke={C.s1} strokeWidth={2} dot={false} activeDot={{ r: 5, stroke: "#191919", strokeWidth: 2 }} />
+              <Tooltip content={<ChartTip />} cursor={{ stroke: C.axis }} />
+              <Line animationDuration={500} dataKey="saldo" name="Saldo" stroke={C.s1} strokeWidth={2} dot={false} activeDot={{ r: 5, stroke: C.ring, strokeWidth: 2 }} />
             </LineChart>
           </ResponsiveContainer>
         </div>
@@ -476,9 +516,9 @@ function Gastos({ data: all, settings, openExtrato, openConfig }: {
       )}
 
       <section className="card hero">
-        <span className="muted small">Gasto total · {nMonths === 1 ? monthLabel(months[0], true) : `${monthLabel(months[0], true)} a ${monthLabel(months[nMonths - 1], true)}`}</span>
-        <div className="hero-n">{brl(total)}</div>
-        {nMonths > 1 && <span className="muted small">média de {brl(total / nMonths)} por mês</span>}
+        <span className="hero-k">Gasto total · {nMonths === 1 ? monthLabel(months[0], true) : `${monthLabel(months[0], true)} a ${monthLabel(months[nMonths - 1], true)}`}</span>
+        <Money v={total} className="hero-n" />
+        {nMonths > 1 && <span className="hero-sub">média de {brl(total / nMonths)} por mês</span>}
       </section>
 
       <section className="card">
@@ -504,7 +544,7 @@ function Gastos({ data: all, settings, openExtrato, openConfig }: {
               <CartesianGrid vertical={false} stroke={C.grid} />
               <XAxis dataKey="label" {...axisProps} interval={0} fontSize={10} />
               <YAxis {...axisProps} tickFormatter={yFmt} width={34} />
-              <Tooltip content={<ChartTip />} cursor={{ fill: "rgba(255,255,255,.05)", stroke: "none" }} />
+              <Tooltip content={<ChartTip />} cursor={{ fill: C.cursor, stroke: "none" }} />
               <Bar animationDuration={500} dataKey="valor" name={selCat || "Gastos"} fill={C.s2} radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
@@ -523,8 +563,8 @@ function Gastos({ data: all, settings, openExtrato, openConfig }: {
               <CartesianGrid vertical={false} stroke={C.grid} />
               <XAxis dataKey="label" {...axisProps} />
               <YAxis {...axisProps} tickFormatter={yFmt} width={34} />
-              <Tooltip content={<ChartTip />} cursor={{ fill: "rgba(255,255,255,.05)", stroke: "none" }} />
-              <Bar animationDuration={500} dataKey="valor" name="Média" fill={C.s1} radius={[4, 4, 0, 0]} />
+              <Tooltip content={<ChartTip />} cursor={{ fill: C.cursor, stroke: "none" }} />
+              <Bar animationDuration={500} dataKey="valor" name="Média" fill={C.s2} radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -562,7 +602,7 @@ function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: 
     }
     return Object.keys(byMonth).sort().slice(-12).map((k) => ({ label: monthLabel(k), tipLabel: monthLabel(k, true), ...byMonth[k] }));
   }, [data.bills]);
-  const cardColors = [C.s1, C.s2, "#00a888", "#d28e05"];
+  const cardColors = [C.s1, C.s2, C.s3, C.s4];
   const billCards = cards.filter((c) => data.bills.some((b) => b.accountId === c.id)).slice(0, 4);
 
   if (!cards.length) return <div className="card">Nenhum cartão de crédito conectado.</div>;
@@ -597,12 +637,16 @@ function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: 
                   <details key={bl.dueKey} className="cyc-bill">
                     <summary>
                       <span>Vence {bl.dueDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" })} <span className="badge">{bl.status}</span></span>
-                      <b>{brl(bl.total)}</b>
+                      <span className="right">
+                        <b>{brl(bl.overridden ? bl.total : bl.known)}</b>
+                        {!bl.overridden && bl.estimated > 0 && <span className="muted xsmall">prev. {brl(bl.total, true)}</span>}
+                      </span>
                     </summary>
                     <p className="muted xsmall">
                       Fecha {bl.closeDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" })} · lançado {brl(bl.posted)}
                       {bl.installments > 0 && ` · parcelas a lançar ${brl(bl.installments)}`}
-                      {bl.estimated > 0 && ` · estimativa de novos gastos ${brl(bl.estimated)}`}
+                      {bl.estimated > 0 && ` · estimativa de novos gastos ${brl(bl.estimated)} (só na previsão)`}
+                      {bl.overridden && " · valor informado por você na Previsão"}
                     </p>
                     <ul className="list">
                       {bl.txs.slice(0, 60).map((t) => (
@@ -630,7 +674,7 @@ function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: 
                 <CartesianGrid vertical={false} stroke={C.grid} />
                 <XAxis dataKey="label" {...axisProps} />
                 <YAxis {...axisProps} tickFormatter={yFmt} width={34} />
-                <Tooltip content={<ChartTip />} cursor={{ fill: "rgba(255,255,255,.05)", stroke: "none" }} />
+                <Tooltip content={<ChartTip />} cursor={{ fill: C.cursor, stroke: "none" }} />
                 {billCards.length > 1 && <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12 }} />}
                 {billCards.map((c, i) => (
                   <Bar key={c.id} dataKey={c.id} name={c.name} fill={cardColors[i]} radius={[4, 4, 0, 0]} />
@@ -658,8 +702,8 @@ function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: 
                   <CartesianGrid vertical={false} stroke={C.grid} />
                   <XAxis dataKey="label" {...axisProps} fontSize={10} />
                   <YAxis {...axisProps} tickFormatter={yFmt} width={34} />
-                  <Tooltip content={<ChartTip />} cursor={{ fill: "rgba(255,255,255,.05)", stroke: "none" }} />
-                  <Bar animationDuration={500} dataKey="valor" name="Parcelas" fill={C.s1} radius={[4, 4, 0, 0]} />
+                  <Tooltip content={<ChartTip />} cursor={{ fill: C.cursor, stroke: "none" }} />
+                  <Bar animationDuration={500} dataKey="valor" name="Parcelas" fill={C.s2} radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -694,8 +738,8 @@ function Invest({ data }: { data: FinanceData }) {
   return (
     <>
       <section className="card hero">
-        <span className="muted small">Total investido</span>
-        <div className="hero-n">{brl(total)}</div>
+        <span className="hero-k">Total investido</span>
+        <Money v={total} className="hero-n" />
         <div className="stats3">
           <Stat label="Aplicado" value={invested ? brl(invested, true) : "—"} />
           <Stat label="Rendimento" value={profit ? brl(profit, true) : "—"} tone={profit >= 0 ? "pos" : "neg"} />

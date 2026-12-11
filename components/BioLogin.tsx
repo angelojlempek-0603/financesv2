@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { startAuthentication } from "@simplewebauthn/browser";
+import { IFinger } from "./icons";
 
 export default function BioLogin() {
   const [msg, setMsg] = useState<string | null>(null);
@@ -18,7 +19,7 @@ export default function BioLogin() {
       const r = await fetch("/api/passkey/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(resp) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || "Falhou");
-      location.href = "/";
+      location.replace("/");
     } catch (e: any) {
       setMsg(e?.name === "NotAllowedError" ? "Cancelado. Toque para tentar de novo." : e.message || "Não foi possível usar a biometria.");
       setBusy(false);
@@ -35,7 +36,7 @@ export default function BioLogin() {
   return (
     <div className="bio">
       <button type="button" className="btn primary bio-btn" onClick={go} disabled={busy}>
-        <span className="bio-ic">⦿</span> {busy ? "Aguardando biometria…" : "Entrar com biometria"}
+        <IFinger size={22} /> {busy ? "Aguardando biometria…" : "Entrar com biometria"}
       </button>
       {msg && <p className="err">{msg}</p>}
     </div>

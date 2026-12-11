@@ -24,6 +24,11 @@ export interface Settings {
   forecastMonths: number;
   notes: Record<string, string>; // txId -> observação
   catOverride: Record<string, string>; // txId -> categoria escolhida por você
+  rules: { key: string; category: string }[]; // descrição parecida -> categoria
+  cardAvgOverride: Record<string, number>; // cartão -> gasto médio mensal estimado (previsão)
+  bankVarOverride?: number; // outros gastos da conta por mês (previsão)
+  billOverride: Record<string, number>; // "cartão|AAAA-MM" -> valor que você informou para a fatura
+  includeCardEstimate: boolean; // somar estimativa de novos gastos nas faturas futuras
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -35,6 +40,10 @@ export const DEFAULT_SETTINGS: Settings = {
   forecastMonths: 6,
   notes: {},
   catOverride: {},
+  rules: [],
+  cardAvgOverride: {},
+  billOverride: {},
+  includeCardEstimate: true,
 };
 
 const KEY = "pf_settings_v1";

@@ -1,6 +1,6 @@
 import type { Account, FinanceData, Transaction } from "./types";
 import type { Settings } from "./settings";
-import { isInternal, monthKey } from "./analytics";
+import { brl, isInternal, monthKey } from "./analytics";
 
 // ---------- datas ----------
 export function addMonths(key: string, n: number) {
@@ -84,7 +84,9 @@ export interface CardBill {
   posted: number; // já lançado
   installments: number; // parcelas previstas ainda não lançadas
   estimated: number; // estimativa de gastos que ainda vão entrar
-  total: number;
+  known: number; // o que o banco já mostra: lançado + parcelas
+  total: number; // valor usado na previsão
+  overridden: boolean; // valor informado por você
   status: "fechada" | "aberta" | "futura";
   txs: Transaction[];
 }
@@ -93,6 +95,7 @@ export interface CardForecast {
   account: Account;
   cycle: Cycle;
   avgVariable: number;
+  detectedAvg: number;
   bills: CardBill[]; // da fatura aberta/fechada a vencer em diante
 }
 
@@ -123,7 +126,8 @@ export function cardForecast(data: FinanceData, s: Settings, months = 6): CardFo
       const sums = closedKeys
         .map((k) => (byDue.get(k) || []).filter((t) => !t.totalInstallments || t.totalInstallments < 2).reduce((s, t) => s - t.amount, 0))
         .filter((v) => v > 0);
-      const avgVariable = sums.length ? sums.reduce((x, y) => x + y, 0) / sums.length : 0;
+      const detected = sums.length ? sums.reduce((x, y) => x + y, 0) / sums.length : 0;
+      const avgVariable = s.cardAvgOverride?.[a.id] ?? detected;
 
       // parcelas futuras ainda não lançadas
       const futureInst = new Map<string, number>();
@@ -142,7 +146,10 @@ export function cardForecast(data: FinanceData, s: Settings, months = 6): CardFo
         const closeDate = closeDateFor(dueKey, cycle);
         const prevClose = closeDateFor(addMonths(dueKey, -1), cycle);
         const list = byDue.get(dueKey) || [];
-        const posted = list.reduce((s, t) => s - t.amount, 0);
+        let posted = list.reduce((s, t) => s - t.amount, 0);
+        // fatura já fechada: usa o valor oficial que o banco informou, quando existe
+        const official = data.bills.find((b) => b.accountId === a.id && keyOf(new Date(b.dueDate)) === dueKey);
+        if (official && closeDate < today && official.totalAmount > 0) posted = official.totalAmount;
         const installments = futureInst.get(dueKey) || 0;
         let status: CardBill["status"];
         let estimated = 0;
@@ -156,12 +163,15 @@ export function cardForecast(data: FinanceData, s: Settings, months = 6): CardFo
           status = "futura";
           estimated = avgVariable;
         }
+        if (s.includeCardEstimate === false) estimated = 0;
+        const known = Math.max(0, posted) + installments;
+        const ov = s.billOverride?.[`${a.id}|${dueKey}`];
         bills.push({
-          dueKey, dueDate: dueDateFor(dueKey, cycle), closeDate, posted: Math.max(0, posted), installments, estimated,
-          total: Math.max(0, posted) + installments + estimated, status, txs: list.sort((x, y) => y.date.localeCompare(x.date)),
+          dueKey, dueDate: dueDateFor(dueKey, cycle), closeDate, posted: Math.max(0, posted), installments, estimated, known,
+          total: ov ?? known + estimated, overridden: ov !== undefined, status, txs: list.sort((x, y) => y.date.localeCompare(x.date)),
         });
       }
-      return { account: a, cycle, avgVariable, bills };
+      return { account: a, cycle, avgVariable, detectedAvg: detected, bills };
     });
 }
 
@@ -178,6 +188,7 @@ export interface Recurring {
   category: string;
 }
 
+export const descKey = (s: string) => norm(s);
 const norm = (s: string) =>
   s
     .normalize("NFD")
@@ -251,7 +262,7 @@ export interface ForecastRow {
   saidas: number;
   resultado: number;
   saldoFinal: number;
-  detail: { label: string; value: number; kind: "entrada" | "fixa" | "cartao" | "manual" | "variavel" }[];
+  detail: { label: string; value: number; kind: "entrada" | "fixa" | "cartao" | "manual" | "variavel"; sub?: string }[];
 }
 
 export function cashForecast(data: FinanceData, s: Settings) {
@@ -276,7 +287,7 @@ export function cashForecast(data: FinanceData, s: Settings) {
     varSum += -t.amount;
   }
   const monthsWithData = last3.filter((m) => data.transactions.some((t) => monthKey(t.date) === m)).length || 1;
-  const varAvg = varSum / monthsWithData;
+  const varAvg = s.bankVarOverride ?? varSum / monthsWithData;
   const daysInCur = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
   const curLeft = (daysInCur - today.getDate()) / daysInCur;
 
@@ -286,7 +297,7 @@ export function cashForecast(data: FinanceData, s: Settings) {
     .reduce((x, t) => x + t.amount, 0);
 
   // fatura já fechada e com pagamento lançado na conta depois do fechamento = considerada paga
-  const payments = data.transactions.filter((t) => bankIds.has(t.accountId) && t.amount < 0 && /credit card payment|pagamento de fatura|PAGAMENTO FATURA|PAGTO FATURA/i.test(`${t.category} ${t.description}`));
+  const payments = data.transactions.filter((t) => bankIds.has(t.accountId) && t.amount < 0 && /credit card payment|pagamento de fatura|FATURA|CARTAO DE CREDITO|CARTÃO DE CRÉDITO/i.test(`${t.category} ${t.description}`));
   const billPaid = (closeDate: Date) => closeDate < today && payments.some((t) => new Date(t.date) >= closeDate);
 
   let saldo = startBalance;
@@ -318,7 +329,14 @@ export function cashForecast(data: FinanceData, s: Settings) {
     for (const c of cards)
       for (const b of c.bills)
         if (keyOf(b.dueDate) === m && b.dueDate >= today && b.total > 0 && !billPaid(b.closeDate))
-          detail.push({ label: `Fatura ${c.account.name}`, value: b.total, kind: "cartao" });
+          detail.push({
+            label: `Fatura ${c.account.name}`,
+            value: b.total,
+            kind: "cartao",
+            sub: b.overridden
+              ? "valor informado por você"
+              : `vence ${b.dueDate.getDate()}/${b.dueDate.getMonth() + 1} · já na fatura ${brl(b.known, true)}${b.estimated > 0 ? ` + estimativa ${brl(b.estimated, true)}` : ""}`,
+          });
     // variáveis
     const v = isCur ? varAvg * curLeft : varAvg;
     if (v > 0) detail.push({ label: "Outros gastos da conta (média)", value: v, kind: "variavel" });
@@ -334,5 +352,5 @@ export function cashForecast(data: FinanceData, s: Settings) {
     return { month: m, entradas, fixas, cartoes, manuais, variaveis, saidas, resultado: entradas - saidas, saldoFinal: saldo, detail };
   });
 
-  return { rows, startBalance, recurring: detectRecurring(data), cards, varAvg };
+  return { rows, startBalance, recurring: detectRecurring(data), cards, varAvg, varDetected: varSum / monthsWithData };
 }

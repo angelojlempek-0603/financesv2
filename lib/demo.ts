@@ -77,6 +77,12 @@ export function demoData(): FinanceData {
       }
     }
   }
+  // PIX entre as próprias contas sem marcação da Pluggy (o app deve reconhecer)
+  for (let m = 3; m >= 1; m--) {
+    const dt = new Date(today.getFullYear(), today.getMonth() - m, 18, 12).toISOString();
+    transactions.push({ id: `t${id++}`, accountId: "acc-itau-cc", date: dt, description: "PIX ENVIADO FULANO DE TAL", amount: -800, category: "Transfer - PIX" });
+    transactions.push({ id: `t${id++}`, accountId: "acc-nu-cc", date: dt, description: "PIX RECEBIDO FULANO DE TAL", amount: 800, category: "Transfer - PIX" });
+  }
   // cobrança duplicada de exemplo
   {
     const dt = new Date(today.getFullYear(), today.getMonth(), Math.max(1, today.getDate() - 3), 20).toISOString();

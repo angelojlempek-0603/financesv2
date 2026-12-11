@@ -108,7 +108,7 @@ export default function Calendario({ data, settings, onEdit }: { data: FinanceDa
             const alpha = s.out ? 0.12 + 0.55 * (s.out / max) : 0;
             return (
               <button key={d} className={`cal-cell ${sel === d ? "sel" : ""} ${isToday ? "today" : ""} ${future ? "future" : ""}`}
-                style={{ background: alpha ? `rgba(51,140,237,${alpha.toFixed(2)})` : undefined }} onClick={() => setSel(d)}>
+                style={{ background: alpha ? `color-mix(in srgb, var(--heat) ${Math.round(alpha * 100)}%, var(--surface-2))` : undefined }} onClick={() => setSel(d)}>
                 <span className="cal-d">{Number(d.slice(8))}</span>
                 {s.out > 0 && <span className="cal-v">{short(s.out)}</span>}
                 {s.inn > 0 && <span className="cal-in">+{short(s.inn)}</span>}

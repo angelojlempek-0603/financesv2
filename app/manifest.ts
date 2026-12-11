@@ -7,8 +7,8 @@ export default function manifest(): MetadataRoute.Manifest {
     description: "Análise das suas contas conectadas pela Pluggy",
     start_url: "/",
     display: "standalone",
-    background_color: "#121212",
-    theme_color: "#121212",
+    background_color: "#f6dde2",
+    theme_color: "#5a1a2b",
     lang: "pt-BR",
     icons: [
       { src: "/icon-192.png", sizes: "192x192", type: "image/png" },

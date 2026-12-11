@@ -85,6 +85,24 @@ function nextPath(next: unknown, accountId: string): string | null {
   return `/v2/transactions?accountId=${encodeURIComponent(accountId)}&after=${encodeURIComponent(next)}`;
 }
 
+const digits = (v: any) => String(v ?? "").replace(/\D/g, "");
+const normName = (v: any) =>
+  String(v ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z ]/g, " ").replace(/\s+/g, " ").trim();
+
+/** É transferência para/de você mesmo? Usa CPF/CNPJ e nome do PIX/TED. */
+function isSelfTransfer(t: any, amount: number, ownDocs: Set<string>, ownNames: Set<string>) {
+  const pd = t.paymentData;
+  if (!pd) return false;
+  const other = amount < 0 ? pd.receiver : pd.payer;
+  if (!other) return false;
+  const doc = digits(other.documentNumber?.value ?? other.documentNumber);
+  if (doc && ownDocs.has(doc)) return true;
+  // mesmo CPF mascarado (ex.: ***.123.456-**): compara os dígitos do meio
+  if (doc && doc.length >= 6) for (const d of ownDocs) if (d.length === 11 && d.includes(doc)) return true;
+  const name = normName(other.name);
+  return Boolean(name && ownNames.has(name));
+}
+
 function signedAmount(t: any, accountType: string): number {
   const a = Math.abs(num(t.amount));
   if (t.type === "CREDIT") return a;
@@ -107,6 +125,19 @@ export async function loadFinanceData(force = false): Promise<FinanceData> {
   const bills: Bill[] = [];
   const investments: Investment[] = [];
   const warnings: string[] = [];
+
+  // seus documentos e nome (para reconhecer PIX/TED entre suas contas)
+  const ownDocs = new Set<string>(digits(process.env.MY_CPF).length >= 11 ? [digits(process.env.MY_CPF)] : []);
+  const ownNames = new Set<string>((process.env.MY_NAME || "").split(",").map(normName).filter(Boolean));
+  for (const id of itemIds()) {
+    try {
+      const idt = await get<any>(`/identity?itemId=${id}`);
+      if (digits(idt.document).length >= 11) ownDocs.add(digits(idt.document));
+      if (idt.fullName) ownNames.add(normName(idt.fullName));
+    } catch {
+      // nem todo conector entrega identidade
+    }
+  }
 
   for (const id of itemIds()) {
     let institution = "Instituição";
@@ -147,12 +178,17 @@ export async function loadFinanceData(force = false): Promise<FinanceData> {
           const txs = await fetchTransactions(a.id, from);
           for (const t of txs) {
             const meta = t.creditCardMetadata || {};
+            const amount = signedAmount(t, type);
+            const pd = t.paymentData;
+            const other = pd ? (amount < 0 ? pd.receiver : pd.payer) : undefined;
             transactions.push({
               id: t.id,
               accountId: a.id,
               date: t.date,
               description: t.description || t.descriptionRaw || "",
-              amount: signedAmount(t, type),
+              amount,
+              internal: type === "BANK" && isSelfTransfer(t, amount, ownDocs, ownNames) ? true : undefined,
+              counterpart: other?.name || undefined,
               category: t.category || "Sem categoria",
               merchant: t.merchant?.businessName || t.merchant?.name,
               installmentNumber: optNum(meta.installmentNumber),

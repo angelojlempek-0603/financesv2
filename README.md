@@ -35,6 +35,8 @@ Sem credenciais configuradas, o app abre em **modo demonstração** com dados fi
 | `PLUGGY_ITEM_IDS` | itemIds separados por vírgula |
 | `APP_PASSWORD` | uma senha forte, **obrigatória**, porque o link é público |
 | `HISTORY_MONTHS` | `12` (opcional, máx. 24) |
+| `MY_CPF` | seu CPF (opcional; ajuda a reconhecer PIX entre suas contas) |
+| `MY_NAME` | seu nome como aparece no PIX (opcional) |
 
 3. Clique em **Deploy**. Você recebe um link `https://seu-app.vercel.app`.
 

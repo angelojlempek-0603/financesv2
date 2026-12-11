@@ -1,12 +1,12 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { FinanceData } from "@/lib/types";
 import type { Settings } from "@/lib/settings";
-import { cashForecast } from "@/lib/forecast";
+import { cashForecast, type CardBill, type ForecastRow } from "@/lib/forecast";
 import { brl, catPt, monthLabel } from "@/lib/analytics";
-import { C, ChartTip, Stat, axisProps, yFmt } from "./ui";
+import { C, ChartTip, Money, Stat, axisProps, yFmt } from "./ui";
 
 const fmtD = (d: Date) => d.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
 const KIND: Record<string, string> = { entrada: "Entrada", fixa: "Conta fixa", cartao: "Fatura", manual: "Conta cadastrada", variavel: "Estimativa" };
@@ -45,8 +45,8 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
       )}
 
       <section className="card hero">
-        <span className="muted small">Saldo previsto nas contas · fim de {monthLabel(last.month, true)}</span>
-        <div className={`hero-n ${last.saldoFinal < 0 ? "neg" : ""}`}>{brl(last.saldoFinal)}</div>
+        <span className="hero-k">Saldo previsto nas contas · fim de {monthLabel(last.month, true)}</span>
+        <Money v={last.saldoFinal} className={`hero-n ${last.saldoFinal < 0 ? "neg" : ""}`} />
         <div className="stats3">
           <Stat label="Saldo hoje" value={brl(f.startBalance, true)} />
           <Stat label="Entra / mês" value={brl(rows.slice(1).reduce((s, r) => s + r.entradas, 0) / Math.max(1, rows.length - 1), true)} />
@@ -63,7 +63,7 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
               <CartesianGrid vertical={false} stroke={C.grid} />
               <XAxis dataKey="label" {...axisProps} />
               <YAxis {...axisProps} tickFormatter={yFmt} width={34} />
-              <Tooltip content={<ChartTip />} cursor={{ fill: "rgba(255,255,255,.05)", stroke: "none" }} />
+              <Tooltip content={<ChartTip />} cursor={{ fill: C.cursor, stroke: "none" }} />
               <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12 }} />
               <Bar animationDuration={500} dataKey="entradas" name="Entradas" fill={C.s1} radius={[4, 4, 0, 0]} />
               <Bar animationDuration={500} dataKey="saidas" name="Saídas" fill={C.s2} radius={[4, 4, 0, 0]} />
@@ -80,69 +80,107 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
               <CartesianGrid vertical={false} stroke={C.grid} />
               <XAxis dataKey="label" {...axisProps} />
               <YAxis {...axisProps} tickFormatter={yFmt} width={34} domain={["auto", "auto"]} />
-              <ReferenceLine y={0} stroke="#666" strokeDasharray="3 3" />
-              <Tooltip content={<ChartTip />} cursor={{ stroke: "#555" }} />
-              <Line animationDuration={500} dataKey="saldoFinal" name="Saldo" stroke={C.s1} strokeWidth={2} dot={{ r: 3 }} activeDot={{ r: 5, stroke: "#191919", strokeWidth: 2 }} />
+              <ReferenceLine y={0} stroke={C.axis} strokeDasharray="3 3" />
+              <Tooltip content={<ChartTip />} cursor={{ stroke: C.axis }} />
+              <Line animationDuration={500} dataKey="saldoFinal" name="Saldo" stroke={C.s1} strokeWidth={2} dot={{ r: 3 }} activeDot={{ r: 5, stroke: C.ring, strokeWidth: 2 }} />
             </LineChart>
           </ResponsiveContainer>
         </div>
       </section>
 
       <section className="card">
+        <h2>Para onde vão as saídas previstas</h2>
+        <p className="muted xsmall">Cartões separados das contas fixas (as que você cadastrou e as detectadas) e dos outros gastos.</p>
+        <div className="chart">
+          <ResponsiveContainer width="100%" height={210}>
+            <BarChart data={rows.map((r) => ({ ...r, fixasTot: r.fixas + r.manuais }))} barCategoryGap="22%">
+              <CartesianGrid vertical={false} stroke={C.grid} />
+              <XAxis dataKey="label" {...axisProps} />
+              <YAxis {...axisProps} tickFormatter={yFmt} width={34} />
+              <Tooltip content={<ChartTip />} cursor={{ fill: C.cursor, stroke: "none" }} />
+              <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12 }} />
+              <Bar animationDuration={500} stackId="s" dataKey="cartoes" name="Cartões" fill={C.s1} stroke={C.ring} strokeWidth={2} />
+              <Bar animationDuration={500} stackId="s" dataKey="fixasTot" name="Contas fixas" fill={C.s2} stroke={C.ring} strokeWidth={2} />
+              <Bar animationDuration={500} stackId="s" dataKey="variaveis" name="Outros" fill={C.s3} stroke={C.ring} strokeWidth={2} radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+        <div className="ftable xsmall">
+          <b className="ft-m">R$</b>
+          <b>Cartões</b>
+          <b>Fixas</b>
+          <b>Outros</b>
+          <b>Entra</b>
+          {rows.map((r) => (
+            <FRow key={r.month} r={r} />
+          ))}
+        </div>
+      </section>
+
+      <section className="card">
         <h2>Mês a mês</h2>
         <p className="muted xsmall">Toque num mês para ver cada item.</p>
-        {rows.map((r) => (
-          <details key={r.month} className="fmonth">
-            <summary>
-              <span className="fm-name">{monthLabel(r.month, true)}{r === rows[0] ? " (restante do mês)" : ""}</span>
-              <span className={`fm-res ${r.resultado >= 0 ? "pos" : "neg"}`}>{r.resultado >= 0 ? "+" : ""}{brl(r.resultado, true)}</span>
-              <span className="muted xsmall fm-bal">saldo {brl(r.saldoFinal, true)}</span>
-            </summary>
-            <div className="fm-grid xsmall">
-              <span>Entradas</span><b>{brl(r.entradas)}</b>
-              <span>Faturas de cartão</span><b>{brl(r.cartoes)}</b>
-              <span>Contas fixas</span><b>{brl(r.fixas)}</b>
-              <span>Contas cadastradas</span><b>{brl(r.manuais)}</b>
-              <span>Outros gastos (média)</span><b>{brl(r.variaveis)}</b>
-            </div>
-            <ul className="list">
-              {r.detail.sort((a, b) => b.value - a.value).map((d, i) => (
-                <li key={i}>
-                  <div><b>{d.label}</b><span className="muted xsmall">{KIND[d.kind]}</span></div>
-                  <b className={d.kind === "entrada" ? "pos" : ""}>{d.kind === "entrada" ? "+" : "−"}{brl(d.value)}</b>
-                </li>
-              ))}
-            </ul>
-          </details>
-        ))}
+        {rows.map((r, idx) => {
+          const group = (kinds: string[]) => r.detail.filter((d) => kinds.includes(d.kind)).sort((a, b) => b.value - a.value);
+          const blocks: { title: string; kinds: string[]; sign: "+" | "−" }[] = [
+            { title: "Entradas", kinds: ["entrada"], sign: "+" },
+            { title: "Faturas de cartão", kinds: ["cartao"], sign: "−" },
+            { title: "Contas fixas", kinds: ["manual", "fixa"], sign: "−" },
+            { title: "Outros gastos", kinds: ["variavel"], sign: "−" },
+          ];
+          return (
+            <details key={r.month} className="fmonth">
+              <summary>
+                <span className="fm-name"><span className="cap">{monthLabel(r.month, true)}</span>{idx === 0 && <span className="muted xsmall"> (restante do mês)</span>}</span>
+                <span className={`fm-res ${r.resultado >= 0 ? "pos" : "neg"}`}>{r.resultado >= 0 ? "+" : ""}{brl(r.resultado, true)}</span>
+                <span className="muted xsmall fm-bal">saldo {brl(r.saldoFinal, true)}</span>
+              </summary>
+              {blocks.map((bl) => {
+                const items = group(bl.kinds);
+                if (!items.length) return null;
+                const tot = items.reduce((x, d) => x + d.value, 0);
+                return (
+                  <div key={bl.title} className="fblock">
+                    <div className="row-between fb-h"><b>{bl.title}</b><b className={bl.sign === "+" ? "pos" : ""}>{bl.sign}{brl(tot)}</b></div>
+                    <ul className="list">
+                      {items.map((d, i) => (
+                        <li key={i}>
+                          <div><span>{d.label}</span><span className="muted xsmall">{d.sub || KIND[d.kind]}</span></div>
+                          <span>{brl(d.value)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
+            </details>
+          );
+        })}
       </section>
 
       <section className="card">
         <h2>Próximas faturas</h2>
+        <label className="check small">
+          <input type="checkbox" checked={settings.includeCardEstimate !== false} onChange={(e) => setSettings((s) => ({ ...s, includeCardEstimate: e.target.checked }))} />
+          Somar estimativa de novos gastos nas faturas futuras
+        </label>
+        <p className="muted xsmall">
+          "Já na fatura" é o que o banco já mostra (compras lançadas + parcelas). Se o app do banco mostrar outro valor, toque em editar e informe o certo.
+        </p>
         {f.cards.map((c) => (
           <div key={c.account.id} className="fcard">
             <div className="row-between">
               <b>{c.account.name}</b>
-              <span className="muted xsmall">fecha dia {c.cycle.closeDay} · vence dia {c.cycle.dueDay} ({c.cycle.source})</span>
+              <span className="muted xsmall">fecha dia {c.cycle.closeDay} · vence dia {c.cycle.dueDay}</span>
             </div>
             <ul className="list">
               {c.bills.slice(0, settings.forecastMonths).map((b) => (
-                <li key={b.dueKey}>
-                  <div>
-                    <b>Vence {fmtD(b.dueDate)} <span className={`badge ${b.status === "aberta" ? "" : b.status === "fechada" ? "ok" : "muted"}`}>{b.status}</span></b>
-                    <span className="muted xsmall">
-                      lançado {brl(b.posted, true)}
-                      {b.installments > 0 && ` · parcelas ${brl(b.installments, true)}`}
-                      {b.estimated > 0 && ` · estimado ${brl(b.estimated, true)}`}
-                    </span>
-                  </div>
-                  <b>{brl(b.total)}</b>
-                </li>
+                <BillRow key={b.dueKey} accountId={c.account.id} b={b} setSettings={setSettings} />
               ))}
             </ul>
           </div>
         ))}
-        <button className="btn full" onClick={openConfig}>Ajustar datas de fechamento e vencimento</button>
+        <button className="btn full" onClick={openConfig}>Ajustar fechamento, vencimento e média do cartão</button>
       </section>
 
       <section className="card">
@@ -171,5 +209,58 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
         nas últimas 3 faturas) − contas fixas − contas cadastradas − média de outros gastos da conta ({brl(f.varAvg)}/mês). É uma estimativa, não uma certeza.
       </p>
     </>
+  );
+}
+
+const k = (v: number) =>
+  Math.abs(v) >= 1000 ? `${(v / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} mil` : Math.round(v).toLocaleString("pt-BR");
+
+function FRow({ r }: { r: ForecastRow }) {
+  return (
+    <>
+      <span className="ft-m">{monthLabel(r.month)}</span>
+      <span>{k(r.cartoes)}</span>
+      <span>{k(r.fixas + r.manuais)}</span>
+      <span>{k(r.variaveis)}</span>
+      <span className="pos">{k(r.entradas)}</span>
+    </>
+  );
+}
+
+function BillRow({ accountId, b, setSettings }: { accountId: string; b: CardBill; setSettings: (fn: (s: Settings) => Settings) => void }) {
+  const [edit, setEdit] = useState(false);
+  const [val, setVal] = useState(String(Math.round(b.total * 100) / 100));
+  const key = `${accountId}|${b.dueKey}`;
+  const save = (v?: number) => {
+    setSettings((s) => {
+      const o = { ...(s.billOverride || {}) };
+      if (v === undefined || isNaN(v)) delete o[key];
+      else o[key] = v;
+      return { ...s, billOverride: o };
+    });
+    setEdit(false);
+  };
+  return (
+    <li className="bill-li">
+      <div>
+        <b>Vence {fmtD(b.dueDate)} <span className={`badge ${b.status === "fechada" ? "ok" : b.status === "futura" ? "muted" : ""}`}>{b.status}</span></b>
+        <span className="muted xsmall">
+          {b.overridden ? "valor informado por você" : (
+            <>já na fatura {brl(b.known, true)}{b.installments > 0 && ` (parcelas ${brl(b.installments, true)})`}{b.estimated > 0 && ` + estimativa ${brl(b.estimated, true)}`}</>
+          )}
+        </span>
+        {edit && (
+          <span className="bill-edit">
+            <input type="number" inputMode="decimal" value={val} onChange={(e) => setVal(e.target.value)} autoFocus />
+            <button className="chip on" onClick={() => save(Number(val))}>salvar</button>
+            {b.overridden && <button className="chip" onClick={() => save(undefined)}>usar calculado</button>}
+          </span>
+        )}
+      </div>
+      <div className="right">
+        <b>{brl(b.total)}</b>
+        {!edit && <button className="link" onClick={() => setEdit(true)}>editar</button>}
+      </div>
+    </li>
   );
 }

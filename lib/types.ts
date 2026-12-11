@@ -24,7 +24,11 @@ export interface Transaction {
   merchant?: string;
   installmentNumber?: number;
   totalInstallments?: number;
-  note?: string; // observação sua (salva no aparelho)
+  note?: string; // observação sua
+  /** movimentação entre contas suas (não é gasto nem renda) */
+  internal?: boolean;
+  /** quem pagou/recebeu (PIX/TED), quando a Pluggy informa */
+  counterpart?: string;
   originalCategory?: string; // categoria da Pluggy, quando você trocou
 }
 
