@@ -31,5 +31,5 @@ export function markTransfers(txs: Transaction[], accounts: Account[]): Transact
     }
   }
   if (!marked.size) return txs;
-  return txs.map((t) => (marked.has(t.id) ? { ...t, internal: true } : t));
+  return txs.map((t) => (marked.has(t.id) ? { ...t, internal: true, internalReason: "saída e entrada do mesmo valor entre contas suas (até 2 dias)" } : t));
 }

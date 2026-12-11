@@ -25,6 +25,16 @@ export const catPt = (c: string) => PT[c] || c;
 /** Movimentações que não são gasto/renda real (evita contar duas vezes). */
 const INTERNAL = /same person transfer|entre contas próprias|^investimentos$|renda fixa|renda variável|credit card payment|^investments$|fixed income|variable income|investment|mesma titularidade|pagamento de fatura|resgate|aplica/i;
 const INTERNAL_DESC = /PAGAMENTO FATURA|PAGTO FATURA|PGTO FATURA|PAG FATURA|FATURA CARTAO|MESMA TITULARIDADE|ENTRE CONTAS|APLICACAO|APLICAÇÃO|RESGATE|\bRDB\b|CAIXINHA|PORQUINHO|COFRINHO|TESOURO DIRETO|POUPANCA AUTOMATICA/i;
+/** Explica por que a transação não conta como gasto/renda (ou null se conta). */
+export function internalWhy(t: Transaction): string | null {
+  if (!isInternal(t)) return null;
+  if (t.originalCategory) return `categoria escolhida por você ou regra: ${t.category}`;
+  if (t.internal) return t.internalReason || "marcada como interna";
+  if (INTERNAL.test(t.category)) return `categoria da Pluggy: ${t.category}`;
+  if (INTERNAL_DESC.test(t.description)) return "descrição parece pagamento de fatura, aplicação ou resgate";
+  return "outra regra";
+}
+
 export function isInternal(t: Transaction) {
   if (t.internal !== undefined && t.originalCategory === undefined) return t.internal;
   return INTERNAL.test(t.category) || INTERNAL_DESC.test(t.description) || /PAGAMENTO FATURA|PAGTO FATURA|MESMA TITULARIDADE/i.test(t.description);

@@ -29,6 +29,10 @@ export interface Transaction {
   internal?: boolean;
   /** quem pagou/recebeu (PIX/TED), quando a Pluggy informa */
   counterpart?: string;
+  /** por que foi considerada transferência interna */
+  internalReason?: string;
+  /** campos originais da Pluggy (só no arquivo de diagnóstico) */
+  raw?: Record<string, unknown>;
   originalCategory?: string; // categoria da Pluggy, quando você trocou
 }
 

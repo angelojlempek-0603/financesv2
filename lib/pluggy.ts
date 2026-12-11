@@ -103,6 +103,36 @@ function isSelfTransfer(t: any, amount: number, ownDocs: Set<string>, ownNames: 
   return Boolean(name && ownNames.has(name));
 }
 
+/** Campos da Pluggy úteis para diagnóstico; CPF/CNPJ mascarados. */
+function rawSubset(t: any, ownDocs: Set<string>, ownNames: Set<string>) {
+  const party = (x: any) => {
+    if (!x) return undefined;
+    const doc = digits(x.documentNumber?.value ?? x.documentNumber);
+    return {
+      name: x.name,
+      document: doc ? `***${doc.slice(-2)}` : undefined,
+      isYou: Boolean((doc && [...ownDocs].some((d) => d === doc || (doc.length >= 6 && d.includes(doc)))) || (x.name && ownNames.has(normName(x.name)))),
+      bank: x.routingNumber || x.branchNumber ? `${x.routingNumber ?? ""}/${x.branchNumber ?? ""}` : undefined,
+    };
+  };
+  const pd = t.paymentData;
+  return {
+    type: t.type,
+    amount: t.amount,
+    amountInAccountCurrency: t.amountInAccountCurrency,
+    status: t.status,
+    category: t.category,
+    categoryId: t.categoryId,
+    descriptionRaw: t.descriptionRaw,
+    operationType: t.operationType,
+    balance: t.balance,
+    paymentData: pd ? { paymentMethod: pd.paymentMethod, payer: party(pd.payer), receiver: party(pd.receiver), reason: pd.reason } : undefined,
+    creditCardMetadata: t.creditCardMetadata
+      ? { installmentNumber: t.creditCardMetadata.installmentNumber, totalInstallments: t.creditCardMetadata.totalInstallments, totalAmount: t.creditCardMetadata.totalAmount, purchaseDate: t.creditCardMetadata.purchaseDate, billId: t.creditCardMetadata.billId }
+      : undefined,
+  };
+}
+
 function signedAmount(t: any, accountType: string): number {
   const a = Math.abs(num(t.amount));
   if (t.type === "CREDIT") return a;
@@ -111,8 +141,8 @@ function signedAmount(t: any, accountType: string): number {
   return accountType === "CREDIT" ? -num(t.amount) : num(t.amount);
 }
 
-export async function loadFinanceData(force = false): Promise<FinanceData> {
-  if (!force && cachedData && cachedData.exp > Date.now()) return cachedData.data;
+export async function loadFinanceData(force = false, includeRaw = false): Promise<FinanceData> {
+  if (!force && !includeRaw && cachedData && cachedData.exp > Date.now()) return cachedData.data;
 
   const fromDate = new Date();
   fromDate.setMonth(fromDate.getMonth() - months());
@@ -187,7 +217,10 @@ export async function loadFinanceData(force = false): Promise<FinanceData> {
               date: t.date,
               description: t.description || t.descriptionRaw || "",
               amount,
-              internal: type === "BANK" && isSelfTransfer(t, amount, ownDocs, ownNames) ? true : undefined,
+              ...(type === "BANK" && isSelfTransfer(t, amount, ownDocs, ownNames)
+                ? { internal: true, internalReason: "PIX/TED com o seu próprio CPF ou nome" }
+                : {}),
+              raw: includeRaw ? rawSubset(t, ownDocs, ownNames) : undefined,
               counterpart: other?.name || undefined,
               category: t.category || "Sem categoria",
               merchant: t.merchant?.businessName || t.merchant?.name,
@@ -253,7 +286,7 @@ export async function loadFinanceData(force = false): Promise<FinanceData> {
     investments,
     warnings,
   };
-  cachedData = { data, exp: Date.now() + 10 * 60 * 1000 };
+  if (!includeRaw) cachedData = { data, exp: Date.now() + 10 * 60 * 1000 };
   return data;
 }
 

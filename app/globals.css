@@ -406,3 +406,4 @@ button.tx-row:active { background: var(--surface-2); }
 }
 .login-grid i { border-radius: 9px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.04); }
 .login-grid i.today { border: 2px solid var(--hl); background: rgba(237, 183, 191, 0.18); }
+.tag-int { display: inline-block; font-size: 11px; font-weight: 700; color: var(--text-2); background: var(--surface-3); border-radius: 6px; padding: 0 6px; margin-right: 6px; }

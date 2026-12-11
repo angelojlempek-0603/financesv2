@@ -17,7 +17,7 @@ import Calendario from "./Calendario";
 import TxEditor from "./TxEditor";
 import { useSettings, type Settings } from "@/lib/settings";
 import { cardForecast, descKey, keyOf } from "@/lib/forecast";
-import { markTransfers } from "@/lib/transfers";
+import { buildView } from "@/lib/view";
 import { buildInsights } from "@/lib/insights";
 import { Money, Spark, setChartTheme, C, ChartTip, HBars, Skeleton, Stat, TxRow, axisProps, yFmt } from "./ui";
 
@@ -49,27 +49,10 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
   const [checking, setChecking] = useState(false);
 
   // contas ocultas ficam fora de todas as análises
-  const view = useMemo<FinanceData | null>(() => {
-    if (!data) return data;
-    const hidden = new Set(settings.hiddenAccounts);
-    const { notes, catOverride } = settings;
-    const rules = new Map((settings.rules || []).map((r) => [r.key, r.category]));
-    const accounts = data.accounts.filter((a) => !hidden.has(a.id));
-    const txs = data.transactions
-      .filter((t) => !hidden.has(t.accountId))
-      .map((t) => {
-        // prioridade: escolha feita na transação > regra para descrições parecidas > Pluggy
-        const cat = catOverride[t.id] || (rules.size ? rules.get(descKey(t.merchant || t.description)) : undefined);
-        if (!notes[t.id] && !cat) return t;
-        return { ...t, note: notes[t.id], category: cat || t.category, originalCategory: cat ? t.category : undefined };
-      });
-    return {
-      ...data,
-      accounts,
-      transactions: markTransfers(txs, accounts),
-      bills: data.bills.filter((b) => !hidden.has(b.accountId)),
-    };
-  }, [data, settings.hiddenAccounts, settings.notes, settings.catOverride, settings.rules]);
+  const view = useMemo<FinanceData | null>(
+    () => (data ? buildView(data, settings) : data),
+    [data, settings.hiddenAccounts, settings.notes, settings.catOverride, settings.rules], // eslint-disable-line
+  );
   // cada aba entra no histórico (#aba): o gesto de voltar do celular volta para a aba anterior, não para o login
   const go = (t: Tab) => {
     if (t !== tab) history.pushState(history.state, "", `#${t}`);

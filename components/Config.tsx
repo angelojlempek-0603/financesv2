@@ -4,7 +4,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { startRegistration } from "@simplewebauthn/browser";
 import type { FinanceData } from "@/lib/types";
 import { DEFAULT_SETTINGS, type ManualBill, type Settings, type SyncStatus } from "@/lib/settings";
-import { cardCycle, cardForecast, cashForecast } from "@/lib/forecast";
+import { cardCycle, cardForecast, cashForecast, detectRecurring } from "@/lib/forecast";
+import { buildView } from "@/lib/view";
+import { catPt, internalWhy, monthKey } from "@/lib/analytics";
 import { brl, lastMonths, spendByCategory } from "@/lib/analytics";
 
 const numOrUndef = (v: string) => (v === "" ? undefined : Math.min(31, Math.max(1, Number(v))));
@@ -196,6 +198,8 @@ export default function Config({ data, settings, setSettings, syncStatus, onClos
         </ul>
       </section>
 
+      <Diagnostico settings={settings} />
+
       <section className="card">
         <h2>Backup</h2>
         <div className="grid2">
@@ -303,6 +307,106 @@ function ForecastAdjust({ data, settings, setSettings }: { data: FinanceData; se
         <input type="number" inputMode="decimal" placeholder={`calculado: ${brl(varDetected)}`} value={settings.bankVarOverride ?? ""}
           onChange={(e) => setSettings((s) => ({ ...s, bankVarOverride: e.target.value === "" ? undefined : Number(e.target.value) }))} />
       </label>
+    </section>
+  );
+}
+
+/** Temporário: gera um arquivo com tudo o que é preciso para ajustar as contas do app. */
+function Diagnostico({ settings }: { settings: Settings }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const run = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await fetch("/api/export", { cache: "no-store" });
+      const raw: FinanceData = await r.json();
+      if (!r.ok) throw new Error((raw as any).error || "falhou");
+      const view = buildView(raw, settings);
+      const byId = new Map(view.transactions.map((t) => [t.id, t]));
+      const accName = Object.fromEntries(raw.accounts.map((a) => [a.id, `${a.name} (${a.type === "CREDIT" ? "cartão" : "conta"})`]));
+
+      const transacoes = raw.transactions
+        .map((t) => {
+          const v = byId.get(t.id);
+          const why = v ? internalWhy(v) : "conta oculta";
+          return {
+            id: t.id,
+            data: t.date.slice(0, 10),
+            conta: accName[t.accountId],
+            descricao: t.description,
+            valor: t.amount,
+            categoriaPluggy: catPt(t.category),
+            categoriaNoApp: v ? catPt(v.category) : null,
+            contaComo: !v ? "ignorada" : why ? "interna" : t.amount < 0 ? "gasto" : "entrada",
+            motivoInterna: why,
+            contraparte: t.counterpart,
+            parcela: t.totalInstallments ? `${t.installmentNumber}/${t.totalInstallments}` : undefined,
+            nota: v?.note,
+            pluggy: t.raw,
+          };
+        })
+        .sort((a, b) => b.data.localeCompare(a.data));
+
+      const meses: Record<string, { entradas: number; gastos: number; internasSaida: number; internasEntrada: number }> = {};
+      for (const t of transacoes) {
+        if (t.contaComo === "ignorada") continue;
+        const m = (meses[monthKey(t.data)] ??= { entradas: 0, gastos: 0, internasSaida: 0, internasEntrada: 0 });
+        const v = Math.abs(t.valor);
+        if (t.contaComo === "gasto") m.gastos += v;
+        else if (t.contaComo === "entrada") m.entradas += v;
+        else if (t.valor < 0) m.internasSaida += v;
+        else m.internasEntrada += v;
+      }
+      const round = (o: any) => JSON.parse(JSON.stringify(o, (_k, v) => (typeof v === "number" ? Math.round(v * 100) / 100 : v)));
+
+      const fc = cashForecast(view, settings);
+      const out = {
+        sobre: "Arquivo de diagnóstico do app Minhas Finanças. CPFs/CNPJs mascarados. Envie para ajustar as regras do app.",
+        geradoEm: new Date().toISOString(),
+        demo: raw.demo,
+        conexoes: raw.items,
+        avisos: raw.warnings,
+        contas: raw.accounts,
+        resumoPorMes: round(meses),
+        faturasDoBanco: raw.bills,
+        previsao: round({
+          saldoInicial: fc.startBalance,
+          outrosGastosMediaMes: fc.varAvg,
+          meses: fc.rows,
+          cartoes: cardForecast(view, settings, settings.forecastMonths).map((c) => ({
+            cartao: c.account.name,
+            ciclo: c.cycle,
+            mediaGastosPorFatura: c.avgVariable,
+            faturas: c.bills.map(({ txs, ...b }) => ({ ...b, qtdTransacoes: txs.length })),
+          })),
+          recorrencias: detectRecurring(view),
+        }),
+        configuracoes: { ...settings, notes: undefined },
+        transacoes,
+      };
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], { type: "application/json" }));
+      a.download = `diagnostico-financas-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      setMsg(`Arquivo gerado com ${transacoes.length} transações.`);
+    } catch (e: any) {
+      setMsg(`Não deu certo: ${e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="card">
+      <h2>Dados para ajuste (temporário)</h2>
+      <p className="muted xsmall">
+        Gera um arquivo com as transações como a Pluggy entrega, como o app classificou cada uma (gasto, entrada ou transferência interna, e o motivo) e a previsão.
+        Os CPFs aparecem mascarados. Esse botão sai numa versão futura.
+      </p>
+      <button className="btn primary full" onClick={run} disabled={busy}>{busy ? "Gerando arquivo…" : "Exportar dados para ajuste"}</button>
+      {msg && <p className="small">{msg}</p>}
     </section>
   );
 }
