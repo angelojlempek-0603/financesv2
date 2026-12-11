@@ -60,14 +60,22 @@ export function ChartTip({ active, payload, label }: any) {
 export const axisProps = { get stroke() { return C.axis; }, fontSize: 11, tickLine: false, axisLine: false, fontFamily: "inherit" };
 export const yFmt = (v: number) => (Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : String(Math.round(v)));
 
-export function HBars({ rows, max, onClick }: { rows: { label: string; value: number; sub?: string }[]; max?: number; onClick?: (label: string) => void }) {
+export function HBars({ rows, max, onClick, selected }: { rows: { label: string; value: number; sub?: string }[]; max?: number; onClick?: (label: string) => void; selected?: string | null }) {
   const m = max ?? Math.max(1, ...rows.map((r) => r.value));
   return (
-    <ul className="hbars">
+    <ul className={`hbars ${selected ? "has-sel" : ""}`}>
       {rows.map((r) => (
-        <li key={r.label} onClick={onClick ? () => onClick(r.label) : undefined} className={onClick ? "click" : ""}>
+        <li
+          key={r.label}
+          onClick={onClick ? () => onClick(r.label) : undefined}
+          className={`${onClick ? "click" : ""} ${selected === r.label ? "sel" : ""}`}
+          aria-pressed={onClick ? selected === r.label : undefined}
+          role={onClick ? "button" : undefined}
+          tabIndex={onClick ? 0 : undefined}
+          onKeyDown={onClick ? (e) => (e.key === "Enter" || e.key === " ") && onClick(r.label) : undefined}
+        >
           <div className="hb-top">
-            <span>{r.label}</span>
+            <span>{selected === r.label && <span className="hb-check">✓</span>}{r.label}</span>
             <b>{brl(r.value)}</b>
           </div>
           <div className="hb-track"><div className="hb-fill" style={{ width: `${(r.value / m) * 100}%` }} /></div>

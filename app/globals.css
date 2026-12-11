@@ -408,3 +408,20 @@ button.tx-row:active { background: var(--surface-2); }
 .login-grid i.today { border: 2px solid var(--hl); background: rgba(237, 183, 191, 0.18); }
 .tag-int { display: inline-block; font-size: 11px; font-weight: 700; color: var(--text-2); background: var(--surface-3); border-radius: 6px; padding: 0 6px; margin-right: 6px; }
 .mode-note { margin: -4px 4px 0; }
+
+/* categoria selecionada em Gastos */
+.hbars.has-sel li { opacity: 0.45; transition: opacity 0.15s; }
+.hbars.has-sel li.sel { opacity: 1; }
+.hbars li.sel { background: var(--surface-2); border-radius: 12px; padding: 8px 10px; margin: -8px -10px; box-shadow: inset 0 0 0 2px var(--accent); }
+.hbars li.sel .hb-top span { font-weight: 750; }
+.hbars li.sel .hb-fill { background: var(--accent); }
+.hb-check { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 11px; font-weight: 800; margin-right: 7px; vertical-align: 1px; }
+.selbar {
+  position: sticky; top: 70px; z-index: 5; display: flex; align-items: center; gap: 10px;
+  background: var(--brand); color: var(--brand-ink); border-radius: 14px; padding: 9px 8px 9px 14px; font-size: 14px;
+  box-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.5);
+}
+.selbar span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.selbar-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--hl); flex-shrink: 0; }
+.selbar button { width: 32px; height: 32px; border-radius: 10px; border: none; background: rgba(255, 255, 255, 0.14); color: var(--brand-ink); cursor: pointer; font-size: 14px; }
+.card-sel { box-shadow: inset 0 0 0 2px var(--accent), var(--shadow); border-color: transparent; }

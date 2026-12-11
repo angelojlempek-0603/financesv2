@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
@@ -184,7 +184,7 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
             </details>
           )}
           {view && tab === "resumo" && <Resumo data={view} settings={settings} onSync={sync} goPrev={() => go("previsao")} />}
-          {view && tab === "gastos" && <Gastos data={view} settings={settings} openExtrato={openExtrato} openConfig={() => go("config")} />}
+          {view && tab === "gastos" && <Gastos data={view} settings={settings} openExtrato={openExtrato} openConfig={() => go("config")} onEdit={setEditTx} />}
           {view && tab === "cartoes" && <Cartoes data={view} settings={settings} openConfig={() => go("config")} />}
           {view && tab === "previsao" && <Previsao data={view} settings={settings} setSettings={setSettings} openConfig={() => go("config")} />}
           {view && tab === "invest" && <Invest data={view} />}
@@ -414,8 +414,8 @@ function periodMonths(id: string) {
   return all.slice(13 - Number(id));
 }
 
-function Gastos({ data: all, settings, openExtrato, openConfig }: {
-  data: FinanceData; settings: Settings; openExtrato: (f: { category?: string; months?: string[] }) => void; openConfig: () => void;
+function Gastos({ data: all, settings, openExtrato, openConfig, onEdit }: {
+  data: FinanceData; settings: Settings; openExtrato: (f: { category?: string; months?: string[] }) => void; openConfig: () => void; onEdit: (t: Transaction) => void;
 }) {
   const [period, setPeriod] = useState<string>("prev");
   const [acct, setAcct] = useState("all");
@@ -433,7 +433,21 @@ function Gastos({ data: all, settings, openExtrato, openConfig }: {
   const months = periodMonths(period);
   const set = useMemo(() => new Set(months), [period]); // eslint-disable-line
   const cats = useMemo(() => spendByCategory(data, set), [data, set]);
-  const merchants = useMemo(() => topMerchants(data, set, 10), [data, set]);
+  const catData = useMemo(
+    () => (selCat ? { ...data, transactions: data.transactions.filter((t) => catPt(t.category) === selCat) } : data),
+    [data, selCat],
+  );
+  const merchants = useMemo(() => topMerchants(catData, set, 10), [catData, set]);
+  const catTxs = useMemo(
+    () =>
+      selCat
+        ? catData.transactions
+            .filter((t) => t.amount < 0 && !isInternal(t) && !isFuture(t) && set.has(monthKey(t.date)))
+            .sort((a, b) => b.date.localeCompare(a.date))
+        : [],
+    [catData, set, selCat],
+  );
+  const chartRef = useRef<HTMLElement>(null);
   const total = cats.reduce((s, c) => s + c.total, 0);
   const nMonths = months.length;
 
@@ -454,7 +468,7 @@ function Gastos({ data: all, settings, openExtrato, openConfig }: {
   const weekday = useMemo(() => {
     const names = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
     const sum = Array(7).fill(0);
-    for (const t of data.transactions) {
+    for (const t of catData.transactions) {
       if (t.amount >= 0 || isInternal(t) || isFuture(t) || !set.has(monthKey(t.date))) continue;
       sum[new Date(t.date.slice(0, 10) + "T12:00:00").getDay()] += -t.amount;
     }
@@ -466,7 +480,7 @@ function Gastos({ data: all, settings, openExtrato, openConfig }: {
       for (let d = new Date(y, mo - 1, 1); d.getMonth() === mo - 1 && d <= today; d.setDate(d.getDate() + 1)) count[d.getDay()]++;
     }
     return names.map((label, i) => ({ label, tipLabel: label, valor: count[i] ? sum[i] / count[i] : 0 }));
-  }, [data, set, months]);
+  }, [catData, set, months]);
 
   const shown = cats.slice(0, 12);
   const rest = cats.slice(12).reduce((s, c) => s + c.total, 0);
@@ -516,6 +530,14 @@ function Gastos({ data: all, settings, openExtrato, openConfig }: {
         {nMonths > 1 && <span className="hero-sub">média de {brl(total / nMonths)} por mês</span>}
       </section>
 
+      {selCat && (
+        <div className="selbar" role="status">
+          <span className="selbar-dot" />
+          <span>Mostrando <b>{selCat}</b> · {brl(cats.find((c) => c.category === selCat)?.total || 0)}</span>
+          <button onClick={() => setSelCat(null)} aria-label="Mostrar todas as categorias">✕</button>
+        </div>
+      )}
+
       <section className="card">
         <h2>Por categoria</h2>
         <p className="muted xsmall">Toque numa categoria para ver a evolução e as transações.</p>
@@ -524,11 +546,17 @@ function Gastos({ data: all, settings, openExtrato, openConfig }: {
             ...shown.map((c) => ({ label: c.category, value: c.total, sub: `${pct(c.total / (total || 1))} · ${c.count} ${c.count === 1 ? "transação" : "transações"}${nMonths > 1 ? ` · ${brl(c.total / nMonths)}/mês` : ""}` })),
             ...(rest > 0 ? [{ label: "Outras", value: rest }] : []),
           ]}
-          onClick={(l) => l !== "Outras" && setSelCat(selCat === l ? null : l)}
+          selected={selCat}
+          onClick={(l) => {
+            if (l === "Outras") return;
+            const next = selCat === l ? null : l;
+            setSelCat(next);
+            if (next) setTimeout(() => chartRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+          }}
         />
       </section>
 
-      <section className="card">
+      <section className={`card ${selCat ? "card-sel" : ""}`} ref={chartRef} style={{ scrollMarginTop: 130 }}>
         <div className="row-between">
           <h2>{selCat ? selCat : "Gasto total"} · 12 meses</h2>
           {selCat && <button className="chip" onClick={() => setSelCat(null)}>✕ limpar</button>}
@@ -544,14 +572,29 @@ function Gastos({ data: all, settings, openExtrato, openConfig }: {
             </BarChart>
           </ResponsiveContainer>
         </div>
-        {selCat && (
-          <button className="btn full" onClick={() => openExtrato({ category: selCat, months })}>Ver transações de {selCat}</button>
-        )}
       </section>
 
+      {selCat && (
+        <section className="card card-sel">
+          <div className="row-between">
+            <h2>Gastos em {selCat}</h2>
+            <span className="muted xsmall">{catTxs.length} no período</span>
+          </div>
+          <div className="tx">
+            {catTxs.slice(0, 15).map((t) => (
+              <TxRow key={t.id} t={t} accName={data.accounts.find((a) => a.id === t.accountId)?.name} onClick={() => onEdit(t)} />
+            ))}
+            {catTxs.length === 0 && <p className="muted small">Nenhum gasto nesta categoria no período.</p>}
+          </div>
+          {catTxs.length > 15 && (
+            <button className="btn full" onClick={() => openExtrato({ category: selCat, months })}>Ver todos os {catTxs.length} no extrato</button>
+          )}
+        </section>
+      )}
+
       <section className="card">
-        <h2>Gasto médio por dia da semana</h2>
-        <p className="muted xsmall">No período escolhido. Mostra em que dias você costuma gastar mais.</p>
+        <h2>Gasto médio por dia da semana{selCat ? ` · ${selCat}` : ""}</h2>
+        <p className="muted xsmall">No período escolhido{selCat ? ", só nesta categoria" : ""}. Mostra em que dias você costuma gastar mais.</p>
         <div className="chart">
           <ResponsiveContainer width="100%" height={160}>
             <BarChart data={weekday} barCategoryGap="22%">
@@ -566,7 +609,8 @@ function Gastos({ data: all, settings, openExtrato, openConfig }: {
       </section>
 
       <section className="card">
-        <h2>Onde você mais gastou</h2>
+        <h2>Onde você mais gastou{selCat ? ` em ${selCat}` : ""}</h2>
+        {merchants.length === 0 && <p className="muted small">Nada no período.</p>}
         <ol className="rank">
           {merchants.map((m, i) => (
             <li key={m.name}>
