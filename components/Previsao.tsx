@@ -4,12 +4,12 @@ import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { FinanceData } from "@/lib/types";
 import type { Settings } from "@/lib/settings";
-import { cashForecast, type CardBill, type ForecastRow } from "@/lib/forecast";
+import { cashForecast, cleanName, type CardBill, type ForecastRow } from "@/lib/forecast";
 import { brl, catPt, monthLabel } from "@/lib/analytics";
 import { C, ChartTip, Money, Stat, axisProps, yFmt } from "./ui";
 
 const fmtD = (d: Date) => d.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
-const KIND: Record<string, string> = { entrada: "Entrada", fixa: "Conta fixa", cartao: "Fatura", manual: "Conta cadastrada", variavel: "Estimativa" };
+const KIND: Record<string, string> = { entrada: "Entrada", fixa: "Conta fixa", cartao: "Fatura", manual: "Conta cadastrada", variavel: "Estimativa", paga: "Já paga" };
 
 export default function Previsao({ data, settings, setSettings, openConfig }: {
   data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void; openConfig: () => void;
@@ -29,7 +29,6 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
   const mode = settings.forecastMode || "compromissos";
   const linked = new Set(settings.bills.map((b) => b.matchKey).filter(Boolean));
   const manualNames = new Set(settings.bills.map((b) => b.name.toLowerCase()));
-  const cleanName = (n: string) => (n.split("|").pop() || n).replace(/\s+/g, " ").trim();
   const addAsBill = (r: { key: string; name: string; amount: number; day: number; category: string }) =>
     setSettings((s) => ({
       ...s,
@@ -143,11 +142,12 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
         <p className="muted xsmall">Toque num mês para ver cada item.</p>
         {rows.map((r, idx) => {
           const group = (kinds: string[]) => r.detail.filter((d) => kinds.includes(d.kind)).sort((a, b) => b.value - a.value);
-          const blocks: { title: string; kinds: string[]; sign: "+" | "−" }[] = [
+          const blocks: { title: string; kinds: string[]; sign: "+" | "−" | "✓" }[] = [
             { title: "Entradas", kinds: ["entrada"], sign: "+" },
             { title: "Faturas de cartão", kinds: ["cartao"], sign: "−" },
             { title: "Contas fixas", kinds: ["manual", "fixa"], sign: "−" },
             { title: "Outros gastos", kinds: ["variavel"], sign: "−" },
+            { title: "Já pagas este mês (não entram na conta)", kinds: ["paga"], sign: "✓" },
           ];
           return (
             <details key={r.month} className="fmonth">
@@ -161,8 +161,8 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
                 if (!items.length) return null;
                 const tot = items.reduce((x, d) => x + d.value, 0);
                 return (
-                  <div key={bl.title} className="fblock">
-                    <div className="row-between fb-h"><b>{bl.title}</b><b className={bl.sign === "+" ? "pos" : ""}>{bl.sign}{brl(tot)}</b></div>
+                  <div key={bl.title} className={`fblock ${bl.sign === "✓" ? "fb-paid" : ""}`}>
+                    <div className="row-between fb-h"><b>{bl.title}</b><b className={bl.sign === "+" ? "pos" : ""}>{bl.sign === "✓" ? "" : bl.sign}{brl(tot)}</b></div>
                     <ul className="list">
                       {items.map((d, i) => (
                         <li key={i}>
@@ -188,7 +188,7 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
           <div key={c.account.id} className="fcard">
             <div className="row-between">
               <b>{c.account.name}</b>
-              <span className="muted xsmall">fecha dia {c.cycle.closeDay} · vence dia {c.cycle.dueDay}</span>
+              <span className="muted xsmall">fecha dia {c.cycle.closeDay} · vence dia {c.cycle.dueDay}{c.cycle.source === "histórico" ? " (pelo histórico)" : ""}</span>
             </div>
             <ul className="list">
               {c.bills.slice(0, settings.forecastMonths).map((b) => (
@@ -268,7 +268,7 @@ function BillRow({ accountId, b, setSettings }: { accountId: string; b: CardBill
         <b>Vence {fmtD(b.dueDate)} <span className={`badge ${b.status === "fechada" ? "ok" : b.status === "futura" ? "muted" : ""}`}>{b.status}</span></b>
         <span className="muted xsmall">
           {b.overridden ? "valor informado por você" : (
-            <>já na fatura {brl(b.known, true)}{b.installments > 0 && ` (parcelas ${brl(b.installments, true)})`}{b.estimated > 0 && ` + estimativa ${brl(b.estimated, true)}`}</>
+            <>já lançado {brl(b.known, true)}{b.installments > 0 && ` (parcelas ${brl(b.installments, true)})`}{b.estimated > 0 && ` + estimativa de novas compras até ${b.closeDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}: ${brl(b.estimated, true)}`}</>
           )}
         </span>
         {edit && (

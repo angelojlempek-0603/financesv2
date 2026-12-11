@@ -425,3 +425,6 @@ button.tx-row:active { background: var(--surface-2); }
 .selbar-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--hl); flex-shrink: 0; }
 .selbar button { width: 32px; height: 32px; border-radius: 10px; border: none; background: rgba(255, 255, 255, 0.14); color: var(--brand-ink); cursor: pointer; font-size: 14px; }
 .card-sel { box-shadow: inset 0 0 0 2px var(--accent), var(--shadow); border-color: transparent; }
+.fb-paid { background: transparent; border: 1px dashed var(--line-strong); }
+.fb-paid .fb-h b, .fb-paid .list li { color: var(--text-2); }
+.fb-paid .list li span:last-child { text-decoration: line-through; }

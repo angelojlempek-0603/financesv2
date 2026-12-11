@@ -226,6 +226,8 @@ export interface Recurring {
 }
 
 export const descKey = (s: string) => norm(s);
+/** "Pagamento efetuado|CLARO" -> "CLARO" */
+export const cleanName = (n: string) => (n.split("|").pop() || n).replace(/\s+/g, " ").trim();
 const norm = (s: string) =>
   s
     .normalize("NFD")
@@ -288,6 +290,14 @@ export function detectRecurring(data: FinanceData): Recurring[] {
   return out.sort((a, b) => Number(b.income) - Number(a.income) || b.amount - a.amount);
 }
 
+const fmtDM = (d: Date) => `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
+function purchaseRange(txs: Transaction[]) {
+  const ds = txs.filter((t) => t.amount < 0).map((t) => t.date.slice(0, 10)).sort();
+  if (!ds.length) return "";
+  const f = (x: string) => `${x.slice(8, 10)}/${x.slice(5, 7)}`;
+  return ds[0] === ds[ds.length - 1] ? f(ds[0]) : `${f(ds[0])} a ${f(ds[ds.length - 1])}`;
+}
+
 // ---------- previsão de caixa ----------
 export interface ForecastRow {
   month: string;
@@ -299,7 +309,7 @@ export interface ForecastRow {
   saidas: number;
   resultado: number;
   saldoFinal: number;
-  detail: { label: string; value: number; kind: "entrada" | "fixa" | "cartao" | "manual" | "variavel"; sub?: string }[];
+  detail: { label: string; value: number; kind: "entrada" | "fixa" | "cartao" | "manual" | "variavel" | "paga"; sub?: string }[];
 }
 
 export function cashForecast(data: FinanceData, s: Settings) {
@@ -368,14 +378,20 @@ export function cashForecast(data: FinanceData, s: Settings) {
     // contas fixas pagas na conta (as do cartão já entram na fatura)
     // no modo "só compromissos", contas fixas = as que você cadastrou (as detectadas viram sugestão)
     if (full)
-      for (const r of rec)
-        if (!r.income && r.source === "bank" && pending(r.day, r.paidThisMonth)) detail.push({ label: r.name, value: r.amount, kind: "fixa" });
+      for (const r of rec) {
+        if (r.income || r.source !== "bank" || !pending(r.day, r.paidThisMonth)) continue;
+        // já cadastrada por você: não conta de novo
+        if (s.bills.some((b) => b.matchKey === r.key.slice(1) || cleanName(b.name).toUpperCase() === cleanName(r.name).toUpperCase())) continue;
+        detail.push({ label: cleanName(r.name), value: r.amount, kind: "fixa", sub: "detectada no seu histórico" });
+      }
     // contas cadastradas manualmente
     for (const b of s.bills) {
       if (b.repeat === "monthly") {
         if (b.until && m > b.until) continue;
         const paid = isCur && b.matchKey && paidKeysThisMonth.has(b.matchKey);
         const left = b.until ? monthsBetween(m, b.until) + 1 : undefined;
+        // já paga neste mês: aparece na lista, mas não entra na conta
+        if (paid) detail.push({ label: b.name, value: b.amount, kind: "paga", sub: "já paga este mês (está no extrato)" });
         if (!paid && (!isCur || (b.dueDay ?? 1) >= today.getDate() || b.matchKey))
           detail.push({
             label: b.name,
@@ -397,7 +413,9 @@ export function cashForecast(data: FinanceData, s: Settings) {
             kind: "cartao",
             sub: b.overridden
               ? "valor informado por você"
-              : `vence ${b.dueDate.getDate()}/${b.dueDate.getMonth() + 1} · já na fatura ${brl(b.known, true)}${b.estimated > 0 ? ` + estimativa ${brl(b.estimated, true)}` : ""}`,
+              : `vence ${fmtDM(b.dueDate)} · já lançado ${brl(b.known, true)}${b.txs.length ? ` (compras de ${purchaseRange(b.txs)})` : ""}${
+                  b.estimated > 0 ? ` + estimativa de novas compras até o fechamento em ${fmtDM(b.closeDate)}: ${brl(b.estimated, true)}` : ""
+                }`,
           });
     // variáveis
     const v = isCur ? varAvg * curLeft : varAvg;
