@@ -1,6 +1,6 @@
 import type { FinanceData } from "./types";
 import type { Settings } from "./settings";
-import { brl, catPt, isInternal, lastMonths, monthKey, monthLabel, pct, spendByCategory } from "./analytics";
+import { brl, catPt, isFuture, isInternal, lastMonths, monthKey, monthLabel, pct, spendByCategory } from "./analytics";
 import { addMonths, cardForecast, cashForecast, detectRecurring, keyOf } from "./forecast";
 
 export interface Insight {
@@ -13,7 +13,7 @@ export interface Insight {
 function spendByMonth(data: FinanceData) {
   const m: Record<string, number> = {};
   for (const t of data.transactions) {
-    if (t.amount >= 0 || isInternal(t)) continue;
+    if (t.amount >= 0 || isInternal(t) || isFuture(t)) continue;
     const k = monthKey(t.date);
     m[k] = (m[k] || 0) + -t.amount;
   }
@@ -84,7 +84,7 @@ export function buildInsights(data: FinanceData, s: Settings) {
 
   // 6) maior gasto do mês
   const biggest = data.transactions
-    .filter((t) => t.amount < 0 && !isInternal(t) && monthKey(t.date) === cur)
+    .filter((t) => t.amount < 0 && !isInternal(t) && !isFuture(t) && monthKey(t.date) === cur)
     .sort((a, b) => a.amount - b.amount)[0];
   if (biggest) out.push({ level: "info", title: "Maior gasto do mês", text: `${biggest.description}: ${brl(-biggest.amount)} (${catPt(biggest.category)}).` });
 
@@ -108,7 +108,7 @@ export function buildInsights(data: FinanceData, s: Settings) {
   // 8) possíveis cobranças duplicadas (mesma loja e valor em até 2 dias, últimos 60 dias)
   const since = new Date(today.getTime() - 60 * 864e5).toISOString().slice(0, 10);
   const recent = data.transactions
-    .filter((t) => t.amount < 0 && !isInternal(t) && !(t.totalInstallments && t.totalInstallments > 1) && t.date.slice(0, 10) >= since)
+    .filter((t) => t.amount < 0 && !isInternal(t) && !isFuture(t) && !(t.totalInstallments && t.totalInstallments > 1) && t.date.slice(0, 10) >= since)
     .sort((a, b) => a.date.localeCompare(b.date));
   const dups: string[] = [];
   for (let i = 0; i < recent.length && dups.length < 3; i++)

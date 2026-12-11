@@ -31,6 +31,8 @@ export interface Transaction {
   counterpart?: string;
   /** por que foi considerada transferência interna */
   internalReason?: string;
+  /** fatura do cartão a que a compra pertence (Pluggy) */
+  billId?: string;
   /** campos originais da Pluggy (só no arquivo de diagnóstico) */
   raw?: Record<string, unknown>;
   originalCategory?: string; // categoria da Pluggy, quando você trocou
@@ -76,4 +78,6 @@ export interface FinanceData {
   bills: Bill[];
   investments: Investment[];
   warnings: string[];
+  /** seu nome (primeiras palavras), para reconhecer PIX entre suas contas pela descrição */
+  ownNames?: string[];
 }

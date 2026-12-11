@@ -4,11 +4,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { startRegistration } from "@simplewebauthn/browser";
 import type { FinanceData } from "@/lib/types";
 import { DEFAULT_SETTINGS, type ManualBill, type Settings, type SyncStatus } from "@/lib/settings";
-import { cardCycle, cardForecast, cashForecast, detectRecurring } from "@/lib/forecast";
+import { addMonths, cardCycle, cardForecast, cashForecast, detectRecurring, keyOf, monthsBetween } from "@/lib/forecast";
 import { buildView } from "@/lib/view";
 import { catPt, internalWhy, monthKey } from "@/lib/analytics";
 import { brl, lastMonths, spendByCategory } from "@/lib/analytics";
 
+/** "faltam N parcelas" <-> mês da última parcela (contando a deste mês). */
+export const leftFromUntil = (until: string) => Math.max(0, monthsBetween(keyOf(new Date()), until) + 1);
+export const untilFromLeft = (v: string) => (v && Number(v) > 0 ? addMonths(keyOf(new Date()), Number(v) - 1) : undefined);
+const mLabel = (k: string) => k.split("-").reverse().join("/");
 const numOrUndef = (v: string) => (v === "" ? undefined : Math.min(31, Math.max(1, Number(v))));
 
 export default function Config({ data, settings, setSettings, syncStatus, onClose }: {
@@ -71,12 +75,12 @@ export default function Config({ data, settings, setSettings, syncStatus, onClos
         <p className="muted xsmall">Deixe vazio para usar a data informada pelo banco. Compras feitas depois do fechamento entram na fatura seguinte.</p>
         {cards.length === 0 && <p className="muted small">Nenhum cartão conectado.</p>}
         {cards.map((c) => {
-          const cyc = cardCycle(c, { ...settings, cards: {} });
+          const cyc = cardCycle(c, { ...settings, cards: {} }, data);
           const cfg = settings.cards[c.id] || {};
           return (
             <div key={c.id} className="cfg-card">
               <b>{c.name}</b>
-              <span className="muted xsmall">{c.institution} · banco informa: fecha dia {cyc.closeDay}, vence dia {cyc.dueDay}{cyc.source === "padrão" ? " (estimado)" : ""}</span>
+              <span className="muted xsmall">{c.institution} · {cyc.source === "histórico" ? "pelo seu histórico" : cyc.source === "banco" ? "pelo banco" : "estimado"}: fecha dia {cyc.closeDay}, vence dia {cyc.dueDay}</span>
               <div className="grid2">
                 <label className="field">Dia de fechamento
                   <input type="number" inputMode="numeric" min={1} max={31} placeholder={String(cyc.closeDay)} value={cfg.closeDay ?? ""} onChange={(e) => setCard(c.id, "closeDay", e.target.value)} />
@@ -95,18 +99,7 @@ export default function Config({ data, settings, setSettings, syncStatus, onClos
         <p className="muted xsmall">A Pluggy não traz boletos pendentes. Cadastre aqui o que vai vencer: entra na previsão e no calendário.</p>
         <ul className="list">
           {settings.bills.map((b) => (
-            <li key={b.id}>
-              <div>
-                <b>{b.name}</b>
-                <span className="muted xsmall">
-                  {b.repeat === "monthly" ? `todo dia ${b.dueDay}${b.until ? ` até ${b.until.split("-").reverse().join("/")}` : ""}` : `em ${b.date?.split("-").reverse().join("/")}`}
-                </span>
-              </div>
-              <div className="right">
-                <b>{brl(b.amount)}</b>
-                <button className="link" onClick={() => setSettings((s) => ({ ...s, bills: s.bills.filter((x) => x.id !== b.id) }))}>remover</button>
-              </div>
-            </li>
+            <BillItem key={b.id} b={b} setSettings={setSettings} />
           ))}
         </ul>
         <div className="form">
@@ -122,8 +115,12 @@ export default function Config({ data, settings, setSettings, syncStatus, onClos
                 <label className="field">Dia do vencimento
                   <input type="number" min={1} max={31} value={nb.dueDay ?? ""} onChange={(e) => setNb({ ...nb, dueDay: numOrUndef(e.target.value) })} />
                 </label>
-                <label className="field">Até (opcional)
-                  <input type="month" value={nb.until ?? ""} onChange={(e) => setNb({ ...nb, until: e.target.value || undefined })} />
+                <label className="field">Parcelas restantes (opcional)
+                  <input type="number" min={1} max={600} placeholder="sem fim" value={nb.until ? leftFromUntil(nb.until) : ""} onChange={(e) => setNb({ ...nb, until: untilFromLeft(e.target.value) })} />
+                </label>
+                <label className="check small" style={{ gridColumn: "1 / -1" }}>
+                  <input type="checkbox" checked={nb.kind === "financiamento"} onChange={(e) => setNb({ ...nb, kind: e.target.checked ? "financiamento" : undefined })} />
+                  É financiamento ou empréstimo
                 </label>
               </>
             ) : (
@@ -134,6 +131,15 @@ export default function Config({ data, settings, setSettings, syncStatus, onClos
           </div>
           <button className="btn primary" onClick={addBill} disabled={!nb.name || !nb.amount || (nb.repeat === "once" && !nb.date)}>Adicionar conta</button>
         </div>
+      </section>
+
+      <section className="card">
+        <h2>Transferências entre suas contas</h2>
+        <p className="muted xsmall">
+          Alguns bancos não informam o CPF de quem recebe o PIX. Escreva seu nome como aparece no extrato (as duas primeiras palavras bastam, ex.: "Maria Silva") para o app reconhecer quando o dinheiro vai de uma conta sua para outra.
+          {data.ownNames?.length ? ` A Pluggy já informou: ${data.ownNames.join(", ")}.` : ""}
+        </p>
+        <input className="inp" placeholder="Seu nome no PIX" value={settings.myNames ?? ""} onChange={(e) => setSettings((s) => ({ ...s, myNames: e.target.value }))} />
       </section>
 
       <ForecastAdjust data={data} settings={settings} setSettings={setSettings} />
@@ -408,5 +414,62 @@ function Diagnostico({ settings }: { settings: Settings }) {
       <button className="btn primary full" onClick={run} disabled={busy}>{busy ? "Gerando arquivo…" : "Exportar dados para ajuste"}</button>
       {msg && <p className="small">{msg}</p>}
     </section>
+  );
+}
+
+function BillItem({ b, setSettings }: { b: ManualBill; setSettings: (fn: (s: Settings) => Settings) => void }) {
+  const [edit, setEdit] = useState(false);
+  const [d, setD] = useState<ManualBill>(b);
+  const save = () => {
+    setSettings((s) => ({ ...s, bills: s.bills.map((x) => (x.id === b.id ? { ...d, amount: Number(d.amount) || 0 } : x)) }));
+    setEdit(false);
+  };
+  const left = b.until ? leftFromUntil(b.until) : undefined;
+  if (!edit)
+    return (
+      <li>
+        <div>
+          <b>{b.name}{b.kind === "financiamento" && <span className="tag-int" style={{ marginLeft: 6 }}>financiamento</span>}</b>
+          <span className="muted xsmall">
+            {b.repeat === "monthly"
+              ? `todo dia ${b.dueDay}${b.until ? ` · ${left === 0 ? "encerrado" : `faltam ${left} (até ${mLabel(b.until)}) · ${brl((left || 0) * b.amount)} no total`}` : ""}`
+              : `em ${b.date?.split("-").reverse().join("/")}`}
+          </span>
+        </div>
+        <div className="right">
+          <b>{brl(b.amount)}</b>
+          <span>
+            <button className="link" onClick={() => { setD(b); setEdit(true); }}>editar</button>
+            {" · "}
+            <button className="link" onClick={() => setSettings((s) => ({ ...s, bills: s.bills.filter((x) => x.id !== b.id) }))}>remover</button>
+          </span>
+        </div>
+      </li>
+    );
+  return (
+    <li style={{ display: "block" }}>
+      <div className="form" style={{ marginTop: 4 }}>
+        <input value={d.name} onChange={(e) => setD({ ...d, name: e.target.value })} aria-label="Nome" />
+        <div className="grid2">
+          <label className="field">Valor (R$)<input type="number" inputMode="decimal" value={d.amount || ""} onChange={(e) => setD({ ...d, amount: Number(e.target.value) })} /></label>
+          {d.repeat === "monthly" ? (
+            <label className="field">Dia do vencimento<input type="number" min={1} max={31} value={d.dueDay ?? ""} onChange={(e) => setD({ ...d, dueDay: numOrUndef(e.target.value) })} /></label>
+          ) : (
+            <label className="field">Data<input type="date" value={d.date ?? ""} onChange={(e) => setD({ ...d, date: e.target.value })} /></label>
+          )}
+          {d.repeat === "monthly" && (
+            <label className="field">Parcelas restantes<input type="number" min={1} placeholder="sem fim" value={d.until ? leftFromUntil(d.until) : ""} onChange={(e) => setD({ ...d, until: untilFromLeft(e.target.value) })} /></label>
+          )}
+          <label className="check small" style={{ alignSelf: "end", paddingBottom: 10 }}>
+            <input type="checkbox" checked={d.kind === "financiamento"} onChange={(e) => setD({ ...d, kind: e.target.checked ? "financiamento" : undefined })} />
+            Financiamento
+          </label>
+        </div>
+        <div className="grid2">
+          <button className="btn" onClick={() => setEdit(false)}>Cancelar</button>
+          <button className="btn primary" onClick={save}>Salvar</button>
+        </div>
+      </div>
+    </li>
   );
 }

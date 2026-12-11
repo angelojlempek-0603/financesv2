@@ -1,6 +1,6 @@
 "use client";
 
-import { brl, catPt, isInternal } from "@/lib/analytics";
+import { brl, catPt, isFuture, isInternal } from "@/lib/analytics";
 import type { Transaction } from "@/lib/types";
 
 // cores dos gráficos por tema: violeta (entradas), vinho (saídas/gastos), rosé, âmbar.
@@ -86,6 +86,7 @@ export function TxRow({ t, accName, onClick }: { t: Transaction; accName?: strin
         <b>{t.description}</b>
         <span className="muted xsmall">
           {isInternal(t) && <span className="tag-int">↔ entre contas</span>}
+          {isFuture(t) && <span className="tag-int">próxima fatura</span>}
           {catPt(t.category)}{t.originalCategory ? " ✎" : ""} · {accName}
           {t.totalInstallments && t.totalInstallments > 1 ? ` · ${t.installmentNumber}/${t.totalInstallments}` : ""}
         </span>

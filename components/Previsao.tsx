@@ -26,8 +26,29 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
       ignoredRecurring: s.ignoredRecurring.includes(key) ? s.ignoredRecurring.filter((k) => k !== key) : [...s.ignoredRecurring, key],
     }));
 
+  const mode = settings.forecastMode || "compromissos";
+  const linked = new Set(settings.bills.map((b) => b.matchKey).filter(Boolean));
+  const manualNames = new Set(settings.bills.map((b) => b.name.toLowerCase()));
+  const cleanName = (n: string) => (n.split("|").pop() || n).replace(/\s+/g, " ").trim();
+  const addAsBill = (r: { key: string; name: string; amount: number; day: number; category: string }) =>
+    setSettings((s) => ({
+      ...s,
+      bills: [...s.bills, {
+        id: String(Date.now()), name: cleanName(r.name), amount: Math.round(r.amount * 100) / 100, repeat: "monthly", dueDay: r.day,
+        matchKey: r.key.slice(1), kind: /loan|financ|empr[eé]stimo/i.test(r.category) ? "financiamento" : undefined,
+      }],
+    }));
   return (
     <>
+      <div className="seg">
+        <button className={mode === "compromissos" ? "on" : ""} onClick={() => setSettings((s) => ({ ...s, forecastMode: "compromissos" }))}>Só compromissos</button>
+        <button className={mode === "completa" ? "on" : ""} onClick={() => setSettings((s) => ({ ...s, forecastMode: "completa" }))}>Com estimativas</button>
+      </div>
+      <p className="muted xsmall mode-note">
+        {mode === "compromissos"
+          ? "Conta só o que já está marcado: compras e parcelas já lançadas nos cartões e as contas fixas que você cadastrou."
+          : "Soma também a média dos seus gastos no cartão, as contas recorrentes detectadas e os outros gastos da conta."}
+      </p>
       {negMonth ? (
         <div className="card alert bad">
           <b>⚠ Saldo pode ficar negativo em {monthLabel(negMonth.month, true)}</b>
@@ -160,10 +181,6 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
 
       <section className="card">
         <h2>Próximas faturas</h2>
-        <label className="check small">
-          <input type="checkbox" checked={settings.includeCardEstimate !== false} onChange={(e) => setSettings((s) => ({ ...s, includeCardEstimate: e.target.checked }))} />
-          Somar estimativa de novos gastos nas faturas futuras
-        </label>
         <p className="muted xsmall">
           "Já na fatura" é o que o banco já mostra (compras lançadas + parcelas). Se o app do banco mostrar outro valor, toque em editar e informe o certo.
         </p>
@@ -185,7 +202,7 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
 
       <section className="card">
         <h2>Contas recorrentes detectadas</h2>
-        <p className="muted xsmall">Encontradas em pelo menos 3 dos últimos 4 meses, com valor parecido. Desmarque o que não deve entrar na previsão. As do cartão já estão dentro da média da fatura.</p>
+        <p className="muted xsmall">Encontradas em pelo menos 3 dos últimos 4 meses, com valor parecido. Toque em "cadastrar como fixa" para levar para as suas contas fixas (você ajusta valor e dia em ⚙). Desmarque o que não deve entrar na previsão completa.</p>
         <ul className="list">
           {f.recurring.map((r) => (
             <li key={r.key}>
@@ -196,7 +213,12 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
                   <span className="muted xsmall">{r.income ? "Entrada" : catPt(r.category)} · dia ~{r.day} · {r.source === "card" ? "no cartão" : "na conta"} · {r.months}/4 meses{r.paidThisMonth ? " · já caiu este mês" : ""}</span>
                 </div>
               </label>
-              <b className={r.income ? "pos" : ""}>{r.income ? "+" : ""}{brl(r.amount)}</b>
+              <div className="right">
+                <b className={r.income ? "pos" : ""}>{r.income ? "+" : ""}{brl(r.amount)}</b>
+                {!r.income && r.source === "bank" && (linked.has(r.key.slice(1)) || manualNames.has(cleanName(r.name).toLowerCase())
+                  ? <span className="muted xsmall">cadastrada</span>
+                  : <button className="link" onClick={() => addAsBill(r)}>＋ cadastrar como fixa</button>)}
+              </div>
             </li>
           ))}
           {f.recurring.length === 0 && <li className="muted small">Nenhuma recorrência encontrada ainda.</li>}

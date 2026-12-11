@@ -12,6 +12,10 @@ export interface ManualBill {
   date?: string; // YYYY-MM-DD
   /** mês (YYYY-MM) até quando repete; vazio = sem fim */
   until?: string;
+  /** financiamento/empréstimo: mostra parcelas restantes e o total que falta */
+  kind?: "conta" | "financiamento";
+  /** descrição (normalizada) do pagamento no extrato: reconhece quando já foi pago no mês */
+  matchKey?: string;
 }
 
 export interface Settings {
@@ -29,6 +33,9 @@ export interface Settings {
   bankVarOverride?: number; // outros gastos da conta por mês (previsão)
   billOverride: Record<string, number>; // "cartão|AAAA-MM" -> valor que você informou para a fatura
   includeCardEstimate: boolean; // somar estimativa de novos gastos nas faturas futuras
+  /** "compromissos": só o que já está marcado (faturas lançadas/parcelas + contas cadastradas); "completa": soma estimativas */
+  forecastMode: "compromissos" | "completa";
+  myNames?: string; // seu nome como aparece no PIX (separe por vírgula)
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -44,6 +51,7 @@ export const DEFAULT_SETTINGS: Settings = {
   cardAvgOverride: {},
   billOverride: {},
   includeCardEstimate: true,
+  forecastMode: "compromissos",
 };
 
 const KEY = "pf_settings_v1";

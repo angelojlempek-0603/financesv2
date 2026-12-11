@@ -222,6 +222,7 @@ export async function loadFinanceData(force = false, includeRaw = false): Promis
                 : {}),
               raw: includeRaw ? rawSubset(t, ownDocs, ownNames) : undefined,
               counterpart: other?.name || undefined,
+              billId: meta.billId || undefined,
               category: t.category || "Sem categoria",
               merchant: t.merchant?.businessName || t.merchant?.name,
               installmentNumber: optNum(meta.installmentNumber),
@@ -285,6 +286,7 @@ export async function loadFinanceData(force = false, includeRaw = false): Promis
     bills,
     investments,
     warnings,
+    ownNames: [...ownNames].map((n) => n.split(" ").slice(0, 2).join(" ")).filter((n) => n.length >= 5),
   };
   if (!includeRaw) cachedData = { data, exp: Date.now() + 10 * 60 * 1000 };
   return data;

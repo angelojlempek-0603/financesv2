@@ -6,13 +6,13 @@ import {
 } from "recharts";
 import type { FinanceData, Transaction } from "@/lib/types";
 import {
-  INV_TYPE, accountMap, balanceHistory, brl, cashflow, catPt, futureInstallments, isInternal, lastMonths,
+  INV_TYPE, accountMap, balanceHistory, brl, cashflow, catPt, futureInstallments, isFuture, isInternal, lastMonths,
   monthKey, monthLabel, pct, spendByCategory, topMerchants,
 } from "@/lib/analytics";
 import Previsao from "./Previsao";
 import { IAuto, ICalendar, ICard, IForecast, IGear, IHome, IInvest, ILock, ILogout, IMoon, IPie, IRefresh, ISun, Logo } from "./icons";
 import { useTheme, type ThemeMode } from "@/lib/theme";
-import Config from "./Config";
+import Config, { leftFromUntil } from "./Config";
 import Calendario from "./Calendario";
 import TxEditor from "./TxEditor";
 import { useSettings, type Settings } from "@/lib/settings";
@@ -280,6 +280,18 @@ function Resumo({ data, settings, onSync, goPrev }: { data: FinanceData; setting
           Reserva = saldo em conta + investimentos ÷ gasto médio. Cobrindo só os custos fixos, ela dura {ins.reserveFixedMonths.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} meses.
           O ideal costuma ser de 6 a 12 meses de gasto. Seus custos fixos somam {brl(ins.fixedYear)} por ano.
         </p>
+        {(() => {
+          const fin = settings.bills.filter((b) => b.kind === "financiamento" && (!b.until || leftFromUntil(b.until) > 0));
+          if (!fin.length) return null;
+          const mensal = fin.reduce((x, b) => x + b.amount, 0);
+          const resta = fin.reduce((x, b) => x + (b.until ? leftFromUntil(b.until) * b.amount : 0), 0);
+          return (
+            <p className="small note">
+              <b>Financiamentos</b>: {brl(mensal)}/mês
+              {resta > 0 && <> · faltam {brl(resta)} ({fin.map((b) => `${b.name}: ${b.until ? leftFromUntil(b.until) : "?"} parcelas`).join(", ")})</>}
+            </p>
+          );
+        })()}
         {ins.subscriptions.length > 0 && (
           <p className="small note">
             📺 <b>{ins.subscriptions.length} assinaturas</b>: {brl(ins.subscriptions.reduce((x, r) => x + r.amount, 0))}/mês
@@ -431,7 +443,7 @@ function Gastos({ data: all, settings, openExtrato, openConfig }: {
     const rows = months12.map((m) => ({ month: m, label: monthLabel(m), tipLabel: monthLabel(m, true), valor: 0 }));
     const idx = Object.fromEntries(months12.map((m, i) => [m, i]));
     for (const t of data.transactions) {
-      if (t.amount >= 0 || isInternal(t)) continue;
+      if (t.amount >= 0 || isInternal(t) || isFuture(t)) continue;
       if (selCat && catPt(t.category) !== selCat) continue;
       const i = idx[monthKey(t.date)];
       if (i !== undefined) rows[i].valor += -t.amount;
@@ -443,7 +455,7 @@ function Gastos({ data: all, settings, openExtrato, openConfig }: {
     const names = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
     const sum = Array(7).fill(0);
     for (const t of data.transactions) {
-      if (t.amount >= 0 || isInternal(t) || !set.has(monthKey(t.date))) continue;
+      if (t.amount >= 0 || isInternal(t) || isFuture(t) || !set.has(monthKey(t.date))) continue;
       sum[new Date(t.date.slice(0, 10) + "T12:00:00").getDay()] += -t.amount;
     }
     // quantas vezes cada dia da semana aparece no período (até hoje)

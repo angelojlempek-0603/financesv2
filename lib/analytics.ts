@@ -24,7 +24,7 @@ export const catPt = (c: string) => PT[c] || c;
 
 /** Movimentações que não são gasto/renda real (evita contar duas vezes). */
 const INTERNAL = /same person transfer|entre contas próprias|^investimentos$|renda fixa|renda variável|credit card payment|^investments$|fixed income|variable income|investment|mesma titularidade|pagamento de fatura|resgate|aplica/i;
-const INTERNAL_DESC = /PAGAMENTO FATURA|PAGTO FATURA|PGTO FATURA|PAG FATURA|FATURA CARTAO|MESMA TITULARIDADE|ENTRE CONTAS|APLICACAO|APLICAÇÃO|RESGATE|\bRDB\b|CAIXINHA|PORQUINHO|COFRINHO|TESOURO DIRETO|POUPANCA AUTOMATICA/i;
+const INTERNAL_DESC = /PAGAMENTO (DE )?FATURA|PAGTO\.? (DE )?FATURA|PGTO\.? (DE )?FATURA|PAG FATURA|FATURA CARTAO|PAGAMENTO RECEBIDO|PAGTO\.? POR DEB|PAGTO ANTECIPADO|GASTOS CARTAO DE CREDITO|DEB(ITO)? AUT(OMATICO)?\.? FATURA|MESMA TITULARIDADE|ENTRE CONTAS|APLICACAO|APLICAÇÃO|RESGATE|\bRDB\b|CAIXINHA|PORQUINHO|COFRINHO|TESOURO DIRETO|POUPANCA AUTOMATICA/i;
 /** Explica por que a transação não conta como gasto/renda (ou null se conta). */
 export function internalWhy(t: Transaction): string | null {
   if (!isInternal(t)) return null;
@@ -42,6 +42,12 @@ export function isInternal(t: Transaction) {
 
 // ---------- datas ----------
 export const monthKey = (iso: string) => iso.slice(0, 7);
+const todayIso = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+/** Lançamento com data futura (ex.: parcelas que o cartão já mostra). Não entra nos gastos "já feitos". */
+export const isFuture = (t: Transaction) => t.date.slice(0, 10) > todayIso();
 const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 export const monthLabel = (key: string, withYear = false) => {
   const [y, m] = key.split("-");
@@ -71,7 +77,7 @@ export function cashflow(data: FinanceData, months: string[]) {
   const rows = months.map((m) => ({ month: m, label: monthLabel(m), entradas: 0, saidas: 0, saldo: 0 }));
   const idx = Object.fromEntries(months.map((m, i) => [m, i]));
   for (const t of data.transactions) {
-    if (isInternal(t)) continue;
+    if (isInternal(t) || isFuture(t)) continue;
     const i = idx[monthKey(t.date)];
     if (i === undefined) continue;
     if (t.amount > 0) rows[i].entradas += t.amount;
@@ -102,7 +108,7 @@ export function balanceHistory(data: FinanceData, months: string[]) {
 export function spendByCategory(data: FinanceData, monthsSet: Set<string>) {
   const map: Record<string, { total: number; count: number }> = {};
   for (const t of data.transactions) {
-    if (t.amount >= 0 || isInternal(t) || !monthsSet.has(monthKey(t.date))) continue;
+    if (t.amount >= 0 || isInternal(t) || isFuture(t) || !monthsSet.has(monthKey(t.date))) continue;
     const c = catPt(t.category);
     map[c] ??= { total: 0, count: 0 };
     map[c].total += -t.amount;
@@ -116,7 +122,7 @@ export function spendByCategory(data: FinanceData, monthsSet: Set<string>) {
 export function topMerchants(data: FinanceData, monthsSet: Set<string>, n = 10) {
   const map: Record<string, { total: number; count: number }> = {};
   for (const t of data.transactions) {
-    if (t.amount >= 0 || isInternal(t) || !monthsSet.has(monthKey(t.date))) continue;
+    if (t.amount >= 0 || isInternal(t) || isFuture(t) || !monthsSet.has(monthKey(t.date))) continue;
     const name = (t.merchant || t.description.replace(/\s+\d+\/\d+$/, "").replace(/\s{2,}.*/, "")).trim().toUpperCase().slice(0, 32);
     map[name] ??= { total: 0, count: 0 };
     map[name].total += -t.amount;

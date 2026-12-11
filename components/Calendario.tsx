@@ -11,7 +11,7 @@ const WEEK = ["D", "S", "T", "Q", "Q", "S", "S"];
 const short = (v: number) =>
   v >= 1000 ? `${(v / 1000).toLocaleString("pt-BR", { maximumFractionDigits: v >= 10000 ? 0 : 1 })}k` : Math.round(v).toLocaleString("pt-BR");
 
-interface Scheduled { label: string; value: number; kind: "fatura" | "fixa" | "manual" | "entrada" }
+interface Scheduled { label: string; value: number; kind: "fatura" | "fixa" | "manual" | "entrada" | "parcela" }
 
 export default function Calendario({ data, settings, onEdit }: { data: FinanceData; settings: Settings; onEdit: (t: Transaction) => void }) {
   const today = new Date();
@@ -65,10 +65,14 @@ export default function Calendario({ data, settings, onEdit }: { data: FinanceDa
   while (cells.length % 7) cells.push(null);
 
   const dayStats = (d: string) => {
-    const txs = (byDay.get(d) || []).filter((t) => showInternal || !isInternal(t));
+    const all = (byDay.get(d) || []).filter((t) => showInternal || !isInternal(t));
+    // lançamentos com data futura (parcelas que o cartão já mostra) aparecem como previstos
+    const isFut = d > isoDay(today);
+    const txs = isFut ? [] : all;
+    const futTx: Scheduled[] = isFut ? all.filter((t) => t.amount < 0).map((t) => ({ label: t.description, value: -t.amount, kind: "parcela" as const })) : [];
     const out = txs.filter((t) => t.amount < 0).reduce((s, t) => s - t.amount, 0);
     const inn = txs.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
-    const sch = scheduled.get(d) || [];
+    const sch = [...(scheduled.get(d) || []), ...futTx];
     const schOut = sch.filter((s) => s.kind !== "entrada").reduce((s, x) => s + x.value, 0);
     return { txs, out, inn, sch, schOut };
   };
@@ -145,7 +149,7 @@ export default function Calendario({ data, settings, onEdit }: { data: FinanceDa
               <ul className="list">
                 {selStats.sch.map((s, i) => (
                   <li key={i}>
-                    <div><b>{s.label}</b><span className="muted xsmall">{{ fatura: "Vencimento de fatura", fixa: "Conta recorrente", manual: "Conta cadastrada", entrada: "Entrada prevista" }[s.kind]}</span></div>
+                    <div><b>{s.label}</b><span className="muted xsmall">{{ fatura: "Vencimento de fatura", fixa: "Conta recorrente", manual: "Conta cadastrada", entrada: "Entrada prevista", parcela: "Lançamento futuro no cartão (entra na fatura)" }[s.kind]}</span></div>
                     <b className={s.kind === "entrada" ? "pos" : ""}>{s.kind === "entrada" ? "+" : "−"}{brl(s.value)}</b>
                   </li>
                 ))}
