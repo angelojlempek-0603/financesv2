@@ -1,0 +1,338 @@
+import type { Account, FinanceData, Transaction } from "./types";
+import type { Settings } from "./settings";
+import { isInternal, monthKey } from "./analytics";
+
+// ---------- datas ----------
+export function addMonths(key: string, n: number) {
+  const [y, m] = key.split("-").map(Number);
+  const d = new Date(y, m - 1 + n, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+export const keyOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+function dayIn(key: string, day: number) {
+  const [y, m] = key.split("-").map(Number);
+  const last = new Date(y, m, 0).getDate();
+  return new Date(y, m - 1, Math.min(day, last), 12);
+}
+const startOfToday = () => {
+  const t = new Date();
+  return new Date(t.getFullYear(), t.getMonth(), t.getDate(), 12);
+};
+
+// ---------- ciclo do cartão ----------
+export interface Cycle {
+  closeDay: number;
+  dueDay: number;
+  source: "config" | "banco" | "padrão";
+}
+
+export function cardCycle(a: Account, s: Settings): Cycle {
+  const cfg = s.cards[a.id] || {};
+  const bankClose = a.balanceCloseDate ? new Date(a.balanceCloseDate).getDate() : undefined;
+  const bankDue = a.balanceDueDate ? new Date(a.balanceDueDate).getDate() : undefined;
+  const dueDay = cfg.dueDay ?? bankDue ?? (bankClose ? ((bankClose + 6) % 28) + 1 : 10);
+  const closeDay = cfg.closeDay ?? bankClose ?? (dueDay > 7 ? dueDay - 7 : dueDay + 21);
+  const source = cfg.closeDay || cfg.dueDay ? "config" : bankClose || bankDue ? "banco" : "padrão";
+  return { closeDay, dueDay, source };
+}
+
+/** Mês (YYYY-MM) do vencimento da fatura em que uma compra feita em `date` cai. */
+export function dueMonthFor(date: Date, c: Cycle) {
+  let closeKey = keyOf(date);
+  if (date.getDate() > c.closeDay) closeKey = addMonths(closeKey, 1);
+  return c.dueDay > c.closeDay ? closeKey : addMonths(closeKey, 1);
+}
+export function closeDateFor(dueKey: string, c: Cycle) {
+  const closeKey = c.dueDay > c.closeDay ? dueKey : addMonths(dueKey, -1);
+  return dayIn(closeKey, c.closeDay);
+}
+export const dueDateFor = (dueKey: string, c: Cycle) => dayIn(dueKey, c.dueDay);
+
+const stripInst = (s: string) => s.replace(/\s*(PARC(ELA)?\s*)?\d{1,2}\s*\/\s*\d{1,2}\s*$/i, "").trim();
+
+/** Atribui cada transação de cartão a uma fatura (mês de vencimento). */
+function assignCardTx(txs: Transaction[], c: Cycle) {
+  const out = new Map<string, string>(); // txId -> dueKey
+  const groups = new Map<string, Transaction[]>();
+  for (const t of txs) {
+    if (t.totalInstallments && t.totalInstallments > 1 && t.installmentNumber) {
+      const k = `${stripInst(t.description)}|${t.totalInstallments}|${Math.abs(t.amount).toFixed(2)}`;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k)!.push(t);
+    } else {
+      out.set(t.id, dueMonthFor(new Date(t.date), c));
+    }
+  }
+  const nowDue = dueMonthFor(startOfToday(), c);
+  for (const g of groups.values()) {
+    const sameDate = g.length > 1 && g.every((t) => t.date.slice(0, 10) === g[0].date.slice(0, 10));
+    for (const t of g) {
+      const base = dueMonthFor(new Date(t.date), c);
+      // alguns bancos repetem a data da compra original em todas as parcelas
+      const asOriginal = addMonths(base, t.installmentNumber! - 1);
+      const originalMode = sameDate || (g.length === 1 && t.installmentNumber! > 1 && asOriginal >= addMonths(nowDue, -2) && asOriginal <= addMonths(nowDue, 1) && base < addMonths(nowDue, -1));
+      out.set(t.id, originalMode ? asOriginal : base);
+    }
+  }
+  return { out, groups };
+}
+
+export interface CardBill {
+  dueKey: string;
+  dueDate: Date;
+  closeDate: Date;
+  posted: number; // já lançado
+  installments: number; // parcelas previstas ainda não lançadas
+  estimated: number; // estimativa de gastos que ainda vão entrar
+  total: number;
+  status: "fechada" | "aberta" | "futura";
+  txs: Transaction[];
+}
+
+export interface CardForecast {
+  account: Account;
+  cycle: Cycle;
+  avgVariable: number;
+  bills: CardBill[]; // da fatura aberta/fechada a vencer em diante
+}
+
+export function cardForecast(data: FinanceData, s: Settings, months = 6): CardForecast[] {
+  const today = startOfToday();
+  return data.accounts
+    .filter((a) => a.type === "CREDIT")
+    .map((a) => {
+      const cycle = cardCycle(a, s);
+      const txs = data.transactions.filter((t) => t.accountId === a.id && !isInternal(t));
+      const { out, groups } = assignCardTx(txs, cycle);
+
+      // primeira fatura ainda não vencida
+      let first = dueMonthFor(today, cycle);
+      const prev = addMonths(first, -1);
+      if (dueDateFor(prev, cycle) >= today) first = prev;
+
+      const byDue = new Map<string, Transaction[]>();
+      for (const t of txs) {
+        const k = out.get(t.id)!;
+        if (!byDue.has(k)) byDue.set(k, []);
+        byDue.get(k)!.push(t);
+      }
+
+      // média de gastos "variáveis" (sem parcelas) das últimas 3 faturas fechadas
+      const openKey = dueMonthFor(today, cycle);
+      const closedKeys = [1, 2, 3].map((i) => addMonths(openKey, -i)).filter((k) => k !== first || closeDateFor(k, cycle) < today);
+      const sums = closedKeys
+        .map((k) => (byDue.get(k) || []).filter((t) => !t.totalInstallments || t.totalInstallments < 2).reduce((s, t) => s - t.amount, 0))
+        .filter((v) => v > 0);
+      const avgVariable = sums.length ? sums.reduce((x, y) => x + y, 0) / sums.length : 0;
+
+      // parcelas futuras ainda não lançadas
+      const futureInst = new Map<string, number>();
+      for (const g of groups.values()) {
+        const last = g.reduce((a, b) => (b.installmentNumber! > a.installmentNumber! ? b : a));
+        const lastDue = out.get(last.id)!;
+        for (let i = 1; i <= last.totalInstallments! - last.installmentNumber!; i++) {
+          const k = addMonths(lastDue, i);
+          futureInst.set(k, (futureInst.get(k) || 0) + Math.abs(last.amount));
+        }
+      }
+
+      const bills: CardBill[] = [];
+      for (let i = 0; i < months; i++) {
+        const dueKey = addMonths(first, i);
+        const closeDate = closeDateFor(dueKey, cycle);
+        const prevClose = closeDateFor(addMonths(dueKey, -1), cycle);
+        const list = byDue.get(dueKey) || [];
+        const posted = list.reduce((s, t) => s - t.amount, 0);
+        const installments = futureInst.get(dueKey) || 0;
+        let status: CardBill["status"];
+        let estimated = 0;
+        if (closeDate < today) status = "fechada";
+        else if (prevClose < today) {
+          status = "aberta";
+          const span = closeDate.getTime() - prevClose.getTime();
+          const left = Math.max(0, Math.min(1, (closeDate.getTime() - today.getTime()) / span));
+          estimated = avgVariable * left;
+        } else {
+          status = "futura";
+          estimated = avgVariable;
+        }
+        bills.push({
+          dueKey, dueDate: dueDateFor(dueKey, cycle), closeDate, posted: Math.max(0, posted), installments, estimated,
+          total: Math.max(0, posted) + installments + estimated, status, txs: list.sort((x, y) => y.date.localeCompare(x.date)),
+        });
+      }
+      return { account: a, cycle, avgVariable, bills };
+    });
+}
+
+// ---------- recorrências ----------
+export interface Recurring {
+  key: string;
+  name: string;
+  amount: number; // positivo
+  income: boolean;
+  day: number;
+  source: "bank" | "card";
+  months: number; // em quantos dos últimos 4 meses apareceu
+  paidThisMonth: boolean;
+  category: string;
+}
+
+const norm = (s: string) =>
+  s
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toUpperCase()
+    .replace(/[0-9]/g, " ")
+    .replace(/[^A-Z ]/g, " ")
+    .replace(/\b(PIX|TED|DOC|COMPRA|PAGAMENTO|PAGTO|DEB|DEBITO|CREDITO|AUT|BOLETO|ENVIADO|RECEBIDO|TRANSF|TRANSFERENCIA)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(" ")
+    .slice(0, 3)
+    .join(" ");
+
+export function detectRecurring(data: FinanceData): Recurring[] {
+  const today = startOfToday();
+  const cur = keyOf(today);
+  const last4 = [1, 2, 3, 4].map((i) => addMonths(cur, -i));
+  const credit = new Set(data.accounts.filter((a) => a.type === "CREDIT").map((a) => a.id));
+  const map = new Map<string, { tx: Transaction[]; byMonth: Record<string, number> }>();
+  for (const t of data.transactions) {
+    if (isInternal(t) || (t.totalInstallments && t.totalInstallments > 1)) continue;
+    const n = norm(t.merchant || t.description);
+    if (!n) continue;
+    const key = `${t.amount > 0 ? "+" : "-"}${n}`;
+    if (!map.has(key)) map.set(key, { tx: [], byMonth: {} });
+    const e = map.get(key)!;
+    e.tx.push(t);
+    const mk = monthKey(t.date);
+    e.byMonth[mk] = (e.byMonth[mk] || 0) + Math.abs(t.amount);
+  }
+  const out: Recurring[] = [];
+  for (const [key, e] of map) {
+    const vals = last4.filter((m) => e.byMonth[m]).map((m) => e.byMonth[m]);
+    if (vals.length < 3) continue;
+    const sorted = [...vals].sort((a, b) => a - b);
+    const median = sorted[Math.floor(sorted.length / 2)];
+    // valor estável (contas fixas) — gasto do dia a dia (mercado, uber) varia muito e fica de fora
+    if (!vals.every((v) => Math.abs(v - median) <= median * 0.35)) continue;
+    // muitas ocorrências por mês = gasto frequente, não conta fixa
+    const perMonth = e.tx.filter((t) => last4.includes(monthKey(t.date))).length / vals.length;
+    if (perMonth > 2.5) continue;
+    const days = e.tx.map((t) => new Date(t.date).getDate()).sort((a, b) => a - b);
+    const recent = last4.slice(0, 3).filter((m) => e.byMonth[m]).map((m) => e.byMonth[m]);
+    const amount = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : median;
+    const onCard = e.tx.filter((t) => credit.has(t.accountId)).length > e.tx.length / 2;
+    const latest = e.tx.reduce((a, b) => (b.date > a.date ? b : a));
+    out.push({
+      key,
+      name: (latest.merchant || stripInst(latest.description)).slice(0, 40),
+      amount: Math.round(amount * 100) / 100,
+      income: key.startsWith("+"),
+      day: days[Math.floor(days.length / 2)],
+      source: onCard ? "card" : "bank",
+      months: vals.length,
+      paidThisMonth: Boolean(e.byMonth[cur]),
+      category: latest.category,
+    });
+  }
+  return out.sort((a, b) => Number(b.income) - Number(a.income) || b.amount - a.amount);
+}
+
+// ---------- previsão de caixa ----------
+export interface ForecastRow {
+  month: string;
+  entradas: number;
+  fixas: number;
+  cartoes: number;
+  manuais: number;
+  variaveis: number;
+  saidas: number;
+  resultado: number;
+  saldoFinal: number;
+  detail: { label: string; value: number; kind: "entrada" | "fixa" | "cartao" | "manual" | "variavel" }[];
+}
+
+export function cashForecast(data: FinanceData, s: Settings) {
+  const today = startOfToday();
+  const cur = keyOf(today);
+  const N = s.forecastMonths || 6;
+  const months = Array.from({ length: N }, (_, i) => addMonths(cur, i));
+  const rec = detectRecurring(data).filter((r) => !s.ignoredRecurring.includes(r.key));
+  const cards = cardForecast(data, s, N + 1);
+  const banks = data.accounts.filter((a) => a.type === "BANK");
+  const bankIds = new Set(banks.map((a) => a.id));
+  const startBalance = banks.reduce((x, a) => x + a.balance, 0);
+
+  // gastos variáveis da conta (pix, saques, débitos avulsos): média dos últimos 3 meses
+  const recKeys = new Set(rec.map((r) => r.key));
+  const last3 = [1, 2, 3].map((i) => addMonths(cur, -i));
+  let varSum = 0;
+  for (const t of data.transactions) {
+    if (!bankIds.has(t.accountId) || t.amount >= 0 || isInternal(t)) continue;
+    if (!last3.includes(monthKey(t.date))) continue;
+    if (recKeys.has(`-${norm(t.merchant || t.description)}`)) continue;
+    varSum += -t.amount;
+  }
+  const monthsWithData = last3.filter((m) => data.transactions.some((t) => monthKey(t.date) === m)).length || 1;
+  const varAvg = varSum / monthsWithData;
+  const daysInCur = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+  const curLeft = (daysInCur - today.getDate()) / daysInCur;
+
+  const incomeRec = rec.filter((r) => r.income);
+  const receivedThisMonth = data.transactions
+    .filter((t) => bankIds.has(t.accountId) && t.amount > 0 && !isInternal(t) && monthKey(t.date) === cur)
+    .reduce((x, t) => x + t.amount, 0);
+
+  // fatura já fechada e com pagamento lançado na conta depois do fechamento = considerada paga
+  const payments = data.transactions.filter((t) => bankIds.has(t.accountId) && t.amount < 0 && /credit card payment|pagamento de fatura|PAGAMENTO FATURA|PAGTO FATURA/i.test(`${t.category} ${t.description}`));
+  const billPaid = (closeDate: Date) => closeDate < today && payments.some((t) => new Date(t.date) >= closeDate);
+
+  let saldo = startBalance;
+  const rows: ForecastRow[] = months.map((m) => {
+    const isCur = m === cur;
+    const detail: ForecastRow["detail"] = [];
+    const pending = (day: number, paid: boolean) => !isCur || (!paid && day >= today.getDate());
+
+    // entradas
+    if (s.incomeOverride && s.incomeOverride > 0) {
+      const v = isCur ? Math.max(0, s.incomeOverride - receivedThisMonth) : s.incomeOverride;
+      if (v > 0) detail.push({ label: "Renda esperada", value: v, kind: "entrada" });
+    } else {
+      for (const r of incomeRec) if (pending(r.day, r.paidThisMonth)) detail.push({ label: r.name, value: r.amount, kind: "entrada" });
+    }
+    // contas fixas pagas na conta (as do cartão já entram na fatura)
+    for (const r of rec)
+      if (!r.income && r.source === "bank" && pending(r.day, r.paidThisMonth)) detail.push({ label: r.name, value: r.amount, kind: "fixa" });
+    // contas cadastradas manualmente
+    for (const b of s.bills) {
+      if (b.repeat === "monthly") {
+        if (b.until && m > b.until) continue;
+        if (!isCur || (b.dueDay ?? 1) >= today.getDate()) detail.push({ label: b.name, value: b.amount, kind: "manual" });
+      } else if (b.date && monthKey(b.date) === m) {
+        if (!isCur || new Date(b.date + "T12:00:00") >= today) detail.push({ label: b.name, value: b.amount, kind: "manual" });
+      }
+    }
+    // faturas que vencem no mês
+    for (const c of cards)
+      for (const b of c.bills)
+        if (keyOf(b.dueDate) === m && b.dueDate >= today && b.total > 0 && !billPaid(b.closeDate))
+          detail.push({ label: `Fatura ${c.account.name}`, value: b.total, kind: "cartao" });
+    // variáveis
+    const v = isCur ? varAvg * curLeft : varAvg;
+    if (v > 0) detail.push({ label: "Outros gastos da conta (média)", value: v, kind: "variavel" });
+
+    const sum = (k: string) => detail.filter((d) => d.kind === k).reduce((x, d) => x + d.value, 0);
+    const entradas = sum("entrada");
+    const fixas = sum("fixa");
+    const cartoes = sum("cartao");
+    const manuais = sum("manual");
+    const variaveis = sum("variavel");
+    const saidas = fixas + cartoes + manuais + variaveis;
+    saldo += entradas - saidas;
+    return { month: m, entradas, fixas, cartoes, manuais, variaveis, saidas, resultado: entradas - saidas, saldoFinal: saldo, detail };
+  });
+
+  return { rows, startBalance, recurring: detectRecurring(data), cards, varAvg };
+}

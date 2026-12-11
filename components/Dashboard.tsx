@@ -1,0 +1,862 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
+} from "recharts";
+import type { FinanceData, Transaction } from "@/lib/types";
+import {
+  INV_TYPE, accountMap, balanceHistory, brl, cashflow, catPt, futureInstallments, isInternal, lastMonths,
+  monthKey, monthLabel, pct, spendByCategory, topMerchants,
+} from "@/lib/analytics";
+import Previsao from "./Previsao";
+import Config from "./Config";
+import Calendario from "./Calendario";
+import TxEditor from "./TxEditor";
+import { useSettings, type Settings } from "@/lib/settings";
+import { cardForecast, keyOf } from "@/lib/forecast";
+import { buildInsights } from "@/lib/insights";
+import { C, ChartTip, HBars, Skeleton, Stat, TxRow, axisProps, yFmt } from "./ui";
+
+type Tab = "resumo" | "gastos" | "cartoes" | "previsao" | "invest" | "extrato" | "config";
+const TABS: { id: Exclude<Tab, "config">; label: string; icon: string }[] = [
+  { id: "resumo", label: "Resumo", icon: "◐" },
+  { id: "gastos", label: "Gastos", icon: "▤" },
+  { id: "cartoes", label: "Cartões", icon: "▭" },
+  { id: "previsao", label: "Previsão", icon: "◷" },
+  { id: "invest", label: "Investim.", icon: "↗" },
+  { id: "extrato", label: "Extrato", icon: "≡" },
+];
+
+
+
+export default function Dashboard({ canLogout }: { canLogout: boolean }) {
+  const [data, setData] = useState<FinanceData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState<Tab>("resumo");
+  const [extratoFilter, setExtratoFilter] = useState<{ category?: string; months?: string[] }>({});
+  const [toast, setToast] = useState<string | null>(null);
+  const [settings, setSettings, syncStatus] = useSettings();
+  const [editTx, setEditTx] = useState<Transaction | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  // contas ocultas ficam fora de todas as análises
+  const view = useMemo<FinanceData | null>(() => {
+    if (!data) return data;
+    const hidden = new Set(settings.hiddenAccounts);
+    const { notes, catOverride } = settings;
+    return {
+      ...data,
+      accounts: data.accounts.filter((a) => !hidden.has(a.id)),
+      transactions: data.transactions
+        .filter((t) => !hidden.has(t.accountId))
+        .map((t) =>
+          notes[t.id] || catOverride[t.id]
+            ? { ...t, note: notes[t.id], category: catOverride[t.id] || t.category, originalCategory: catOverride[t.id] ? t.category : undefined }
+            : t),
+      bills: data.bills.filter((b) => !hidden.has(b.accountId)),
+    };
+  }, [data, settings.hiddenAccounts, settings.notes, settings.catOverride]);
+  const go = (t: Tab) => { setTab(t); window.scrollTo({ top: 0 }); };
+
+  const load = useCallback(async (force = false) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const r = await fetch(`/api/data${force ? "?force=1" : ""}`, { cache: "no-store" });
+      if (r.status === 401) return void (location.href = "/login");
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "Erro ao carregar");
+      setData(j);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  // trava: mantém a sessão viva com o app aberto; ao voltar depois do tempo de trava, pede biometria/senha de novo
+  useEffect(() => {
+    let hiddenAt = 0;
+    const ping = async () => {
+      if (document.visibilityState !== "visible") {
+        hiddenAt = Date.now();
+        return;
+      }
+      // esconde os valores enquanto confere a sessão, se o app ficou em segundo plano
+      if (hiddenAt && Date.now() - hiddenAt > 30_000) setChecking(true);
+      try {
+        const r = await fetch("/api/ping", { method: "POST" });
+        if (r.status === 401) return void location.replace("/login");
+      } catch { /* sem rede */ }
+      setChecking(false);
+    };
+    ping();
+    const id = setInterval(ping, 60_000);
+    document.addEventListener("visibilitychange", ping);
+    return () => { clearInterval(id); document.removeEventListener("visibilitychange", ping); };
+  }, []);
+
+  const sync = async () => {
+    setToast("Pedindo atualização aos bancos…");
+    const r = await fetch("/api/refresh", { method: "POST" });
+    const j = await r.json();
+    setToast(j.error ? `Erro: ${j.error}` : "Sincronização iniciada. Recarregando em 1 min…");
+    if (!j.error) setTimeout(() => { load(true); setToast(null); }, 60_000);
+    else setTimeout(() => setToast(null), 5000);
+  };
+
+  const openExtrato = (f: { category?: string; months?: string[] }) => {
+    setExtratoFilter(f);
+    setTab("extrato");
+    window.scrollTo({ top: 0 });
+  };
+
+  return (
+    <div className="app">
+      <header className="top">
+        <div>
+          <h1>Minhas Finanças</h1>
+          {data && (
+            <p className="muted small">
+              {data.demo ? "Modo demonstração · dados fictícios" : `Atualizado ${new Date(data.fetchedAt).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}`}
+            </p>
+          )}
+        </div>
+        <div className="top-actions">
+          <button className="btn ghost" onClick={() => go("config")} aria-label="Configurações">⚙</button>
+          <button className="btn ghost" onClick={() => load(true)} disabled={loading} aria-label="Recarregar">{loading ? "…" : "↻"}</button>
+          {canLogout && (
+            <form method="post" action="/api/logout">
+              <button className="btn ghost small" aria-label="Sair">Sair</button>
+            </form>
+          )}
+        </div>
+      </header>
+
+      {checking && <div className="lock">🔒</div>}
+      {toast && <div className="toast">{toast}</div>}
+      {error && (
+        <div className="card err-card">
+          <b>Não consegui carregar seus dados.</b>
+          <p className="small">{error}</p>
+          <button className="btn" onClick={() => load(true)}>Tentar de novo</button>
+        </div>
+      )}
+      {!data && loading && <Skeleton />}
+      {data && (
+        <main>
+          {data.warnings.length > 0 && (
+            <details className="card warn">
+              <summary>{data.warnings.length} aviso(s) da Pluggy</summary>
+              <ul className="small">
+                {Object.entries(data.warnings.reduce<Record<string, number>>((m, w) => ((m[w] = (m[w] || 0) + 1), m), {})).map(([w, n]) => (
+                  <li key={w}>{n > 1 ? `(${n}×) ` : ""}{w.slice(0, 240)}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {view && tab === "resumo" && <Resumo data={view} settings={settings} onSync={sync} goPrev={() => go("previsao")} />}
+          {view && tab === "gastos" && <Gastos data={view} settings={settings} openExtrato={openExtrato} openConfig={() => go("config")} />}
+          {view && tab === "cartoes" && <Cartoes data={view} settings={settings} openConfig={() => go("config")} />}
+          {view && tab === "previsao" && <Previsao data={view} settings={settings} setSettings={setSettings} openConfig={() => go("config")} />}
+          {view && tab === "invest" && <Invest data={view} />}
+          {view && tab === "extrato" && <Extrato data={view} settings={settings} initial={extratoFilter} onEdit={setEditTx} />}
+          {tab === "config" && <Config data={data} settings={settings} setSettings={setSettings} syncStatus={syncStatus} onClose={() => go("resumo")} />}
+        </main>
+      )}
+
+      {editTx && view && (
+        <TxEditor
+          tx={editTx}
+          accountName={view.accounts.find((a) => a.id === editTx.accountId)?.name}
+          categories={[...new Set(view.transactions.map((t) => catPt(t.category)))]}
+          setSettings={setSettings}
+          onClose={() => setEditTx(null)}
+        />
+      )}
+
+      <nav className="tabbar">
+        {TABS.map((t) => (
+          <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => go(t.id)}>
+            <span className="ti">{t.icon}</span>
+            <span>{t.label}</span>
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+// ---------------- RESUMO ----------------
+function Resumo({ data, settings, onSync, goPrev }: { data: FinanceData; settings: Settings; onSync: () => void; goPrev: () => void }) {
+  const ins = useMemo(() => buildInsights(data, settings), [data, settings]);
+  const months = useMemo(() => lastMonths(12), []);
+  const flow = useMemo(() => cashflow(data, months).map((r) => ({ ...r, tipLabel: monthLabel(r.month, true) })), [data, months]);
+  const bal = useMemo(() => balanceHistory(data, months).map((r) => ({ ...r, tipLabel: monthLabel(r.month, true) })), [data, months]);
+
+  const banks = data.accounts.filter((a) => a.type === "BANK");
+  const cards = data.accounts.filter((a) => a.type === "CREDIT");
+  const emConta = banks.reduce((s, a) => s + a.balance, 0);
+  const investido = data.investments.reduce((s, i) => s + i.balance, 0);
+  const dividaCartao = cards.reduce((s, a) => s + Math.max(0, a.balance), 0);
+  const patrimonio = emConta + investido - dividaCartao;
+
+  const cur = flow[flow.length - 1];
+  const prev = flow[flow.length - 2];
+  const full = flow.slice(0, -1).filter((r) => r.entradas || r.saidas);
+  const avgSaidas = full.length ? full.reduce((s, r) => s + r.saidas, 0) / full.length : 0;
+  const avgEntradas = full.length ? full.reduce((s, r) => s + r.entradas, 0) / full.length : 0;
+  const taxaPoupanca = avgEntradas > 0 ? (avgEntradas - avgSaidas) / avgEntradas : 0;
+
+  return (
+    <>
+      <section className="card hero">
+        <span className="muted small">Patrimônio líquido</span>
+        <div className="hero-n">{brl(patrimonio)}</div>
+        <div className="stats3">
+          <Stat label="Em contas" value={brl(emConta, true)} />
+          <Stat label="Investido" value={brl(investido, true)} />
+          <Stat label="Faturas" value={brl(-dividaCartao, true)} tone="neg" />
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>Pontos de atenção</h2>
+        <ul className="ins">
+          {ins.insights.map((i, k) => (
+            <li key={k} className={i.level}>
+              <span className="ins-ic">{{ bad: "⚠", warn: "▲", good: "✓", info: "•" }[i.level]}</span>
+              <div><b>{i.title}</b><span className="muted xsmall">{i.text}</span></div>
+            </li>
+          ))}
+        </ul>
+        <button className="btn full" onClick={goPrev}>Ver previsão dos próximos meses</button>
+      </section>
+
+      <section className="card">
+        <h2>Saúde financeira</h2>
+        <div className="stats3">
+          <Stat label="Gasto médio" value={brl(ins.avg3, true)} sub="por mês (3m)" />
+          <Stat label="Custo fixo" value={brl(ins.fixed, true)} sub={`${pct(ins.fixedShare)} do gasto`} />
+          <Stat label="Reserva" value={ins.reserveMonths.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} sub="meses de gasto" />
+        </div>
+        <div className="split" aria-label="Custo fixo versus variável">
+          <div style={{ width: `${ins.fixedShare * 100}%` }} />
+        </div>
+        <div className="row-between xsmall">
+          <span><i className="lg lg-blue" /> Fixo {brl(ins.fixed, true)}</span>
+          <span><i className="lg lg-grey" /> Variável {brl(ins.variable, true)}</span>
+        </div>
+        <p className="muted xsmall note">
+          Reserva = saldo em conta + investimentos ÷ gasto médio. Cobrindo só os custos fixos, ela dura {ins.reserveFixedMonths.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} meses.
+          O ideal costuma ser de 6 a 12 meses de gasto. Seus custos fixos somam {brl(ins.fixedYear)} por ano.
+        </p>
+        {ins.subscriptions.length > 0 && (
+          <p className="small note">
+            📺 <b>{ins.subscriptions.length} assinaturas</b>: {brl(ins.subscriptions.reduce((x, r) => x + r.amount, 0))}/mês
+            ({brl(ins.subscriptions.reduce((x, r) => x + r.amount, 0) * 12)}/ano) · {ins.subscriptions.map((r) => r.name).join(", ")}
+          </p>
+        )}
+        {ins.recurringExpenses.length > 0 && (
+          <details className="note">
+            <summary className="small">Ver os {ins.recurringExpenses.length} custos fixos detectados</summary>
+            <ul className="list">
+              {ins.recurringExpenses.map((r) => (
+                <li key={r.key}><div><b>{r.name}</b><span className="muted xsmall">{catPt(r.category)} · dia ~{r.day} · {r.source === "card" ? "cartão" : "conta"}</span></div><b>{brl(r.amount)}</b></li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </section>
+
+      <section className="card">
+        <h2>Este mês ({monthLabel(cur.month)})</h2>
+        <div className="stats3">
+          <Stat label="Entradas" value={brl(cur.entradas, true)} />
+          <Stat label="Saídas" value={brl(cur.saidas, true)} sub={prev ? `mês passado ${brl(prev.saidas, true)}` : undefined} />
+          <Stat label="Resultado" value={brl(cur.saldo, true)} tone={cur.saldo >= 0 ? "pos" : "neg"} />
+        </div>
+        <p className="muted xsmall note">
+          Média mensal (últimos {full.length} meses fechados): entra {brl(avgEntradas, true)}, sai {brl(avgSaidas, true)} · você guarda {pct(Math.max(-9.99, taxaPoupanca))} da renda.
+        </p>
+      </section>
+
+      <section className="card">
+        <h2>Entradas e saídas por mês</h2>
+        <p className="muted xsmall">Sem transferências entre suas contas, pagamento de fatura e aplicações.</p>
+        <div className="chart">
+          <ResponsiveContainer width="100%" height={220}>
+            <BarChart data={flow} barGap={2} barCategoryGap="22%">
+              <CartesianGrid vertical={false} stroke={C.grid} />
+              <XAxis dataKey="label" {...axisProps} interval={0} fontSize={10} />
+              <YAxis {...axisProps} tickFormatter={yFmt} width={34} />
+              <Tooltip content={<ChartTip />} cursor={{ fill: "rgba(255,255,255,.05)", stroke: "none" }} />
+              <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12, color: "#efefef" }} />
+              <Bar animationDuration={500} dataKey="entradas" name="Entradas" fill={C.s1} radius={[4, 4, 0, 0]} />
+              <Bar animationDuration={500} dataKey="saidas" name="Saídas" fill={C.s2} radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>Saldo somado das contas</h2>
+        <p className="muted xsmall">Fim de cada mês, calculado a partir do saldo atual e das transações.</p>
+        <div className="chart">
+          <ResponsiveContainer width="100%" height={180}>
+            <LineChart data={bal}>
+              <CartesianGrid vertical={false} stroke={C.grid} />
+              <XAxis dataKey="label" {...axisProps} interval={1} />
+              <YAxis {...axisProps} tickFormatter={yFmt} width={34} domain={["auto", "auto"]} />
+              <Tooltip content={<ChartTip />} cursor={{ stroke: "#555" }} />
+              <Line animationDuration={500} dataKey="saldo" name="Saldo" stroke={C.s1} strokeWidth={2} dot={false} activeDot={{ r: 5, stroke: "#191919", strokeWidth: 2 }} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>Contas</h2>
+        <ul className="list">
+          {banks.map((a) => (
+            <li key={a.id}>
+              <div><b>{a.name}</b><span className="muted xsmall">{a.institution} · {a.subtype === "SAVINGS_ACCOUNT" ? "Poupança" : "Conta corrente"}</span></div>
+              <b>{brl(a.balance)}</b>
+            </li>
+          ))}
+          {cards.map((a) => (
+            <li key={a.id}>
+              <div><b>{a.name}</b><span className="muted xsmall">{a.institution} · Cartão de crédito</span></div>
+              <b className="neg">{brl(-a.balance)}</b>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="card">
+        <h2>Conexões</h2>
+        <ul className="list">
+          {data.items.map((i) => (
+            <li key={i.id}>
+              <div>
+                <b>{i.institution}</b>
+                <span className="muted xsmall">
+                  {i.lastUpdatedAt ? `sincronizado ${new Date(i.lastUpdatedAt).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}` : "—"}
+                  {i.error ? ` · ${i.error}` : ""}
+                </span>
+              </div>
+              <span className={`badge ${i.status === "UPDATED" ? "ok" : i.status === "UPDATING" ? "" : "bad"}`}>
+                {i.status === "UPDATED" ? "✓ ok" : i.status === "UPDATING" ? "atualizando" : `⚠ ${i.status}`}
+              </span>
+            </li>
+          ))}
+        </ul>
+        <button className="btn full" onClick={onSync}>Sincronizar com os bancos agora</button>
+      </section>
+    </>
+  );
+}
+
+// ---------------- GASTOS ----------------
+const PERIODS = [
+  { id: "cur", label: "Este mês" },
+  { id: "prev", label: "Mês passado" },
+  { id: "3", label: "3 meses" },
+  { id: "6", label: "6 meses" },
+  { id: "12", label: "12 meses" },
+] as const;
+
+function periodMonths(id: string) {
+  const all = lastMonths(13);
+  if (id === "cur") return [all[12]];
+  if (id === "prev") return [all[11]];
+  return all.slice(13 - Number(id));
+}
+
+function Gastos({ data: all, settings, openExtrato, openConfig }: {
+  data: FinanceData; settings: Settings; openExtrato: (f: { category?: string; months?: string[] }) => void; openConfig: () => void;
+}) {
+  const [period, setPeriod] = useState<string>("prev");
+  const [acct, setAcct] = useState("all");
+  const data = useMemo(() => {
+    if (acct === "all") return all;
+    const type = Object.fromEntries(all.accounts.map((a) => [a.id, a.type]));
+    const keep = (id: string) => (acct === "card" ? type[id] === "CREDIT" : acct === "bank" ? type[id] === "BANK" : id === acct);
+    return { ...all, transactions: all.transactions.filter((t) => keep(t.accountId)) };
+  }, [all, acct]);
+  const curKey = keyOf(new Date());
+  const curSpend = useMemo(() => Object.fromEntries(spendByCategory(all, new Set([curKey])).map((c) => [c.category, c.total])), [all, curKey]);
+  const budgets = Object.entries(settings.budgets);
+  const dayFrac = new Date().getDate() / new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).getDate();
+  const [selCat, setSelCat] = useState<string | null>(null);
+  const months = periodMonths(period);
+  const set = useMemo(() => new Set(months), [period]); // eslint-disable-line
+  const cats = useMemo(() => spendByCategory(data, set), [data, set]);
+  const merchants = useMemo(() => topMerchants(data, set, 10), [data, set]);
+  const total = cats.reduce((s, c) => s + c.total, 0);
+  const nMonths = months.length;
+
+  // série mensal de gasto (total ou da categoria escolhida)
+  const months12 = useMemo(() => lastMonths(12), []);
+  const series = useMemo(() => {
+    const rows = months12.map((m) => ({ month: m, label: monthLabel(m), tipLabel: monthLabel(m, true), valor: 0 }));
+    const idx = Object.fromEntries(months12.map((m, i) => [m, i]));
+    for (const t of data.transactions) {
+      if (t.amount >= 0 || isInternal(t)) continue;
+      if (selCat && catPt(t.category) !== selCat) continue;
+      const i = idx[monthKey(t.date)];
+      if (i !== undefined) rows[i].valor += -t.amount;
+    }
+    return rows;
+  }, [data, months12, selCat]);
+
+  const weekday = useMemo(() => {
+    const names = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+    const sum = Array(7).fill(0);
+    for (const t of data.transactions) {
+      if (t.amount >= 0 || isInternal(t) || !set.has(monthKey(t.date))) continue;
+      sum[new Date(t.date.slice(0, 10) + "T12:00:00").getDay()] += -t.amount;
+    }
+    // quantas vezes cada dia da semana aparece no período (até hoje)
+    const count = Array(7).fill(0);
+    const today = new Date();
+    for (const m of months) {
+      const [y, mo] = m.split("-").map(Number);
+      for (let d = new Date(y, mo - 1, 1); d.getMonth() === mo - 1 && d <= today; d.setDate(d.getDate() + 1)) count[d.getDay()]++;
+    }
+    return names.map((label, i) => ({ label, tipLabel: label, valor: count[i] ? sum[i] / count[i] : 0 }));
+  }, [data, set, months]);
+
+  const shown = cats.slice(0, 12);
+  const rest = cats.slice(12).reduce((s, c) => s + c.total, 0);
+
+  return (
+    <>
+      <div className="chips">
+        {PERIODS.map((p) => (
+          <button key={p.id} className={`chip ${period === p.id ? "on" : ""}`} onClick={() => setPeriod(p.id)}>{p.label}</button>
+        ))}
+      </div>
+      <select className="inp" value={acct} onChange={(e) => setAcct(e.target.value)}>
+        <option value="all">Todas as contas e cartões</option>
+        <option value="card">Só cartões de crédito</option>
+        <option value="bank">Só contas (débito, pix, boletos)</option>
+        {all.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+      </select>
+
+      {budgets.length > 0 ? (
+        <section className="card">
+          <div className="row-between"><h2>Orçamento de {monthLabel(curKey)}</h2><button className="chip" onClick={openConfig}>editar</button></div>
+          <p className="muted xsmall">A linha mostra onde você deveria estar hoje ({pct(dayFrac)} do mês).</p>
+          <ul className="hbars">
+            {budgets.sort((a, b) => (curSpend[b[0]] || 0) / b[1] - (curSpend[a[0]] || 0) / a[1]).map(([cat, lim]) => {
+              const used = curSpend[cat] || 0;
+              const r = used / lim;
+              return (
+                <li key={cat}>
+                  <div className="hb-top"><span>{cat}</span><b>{brl(used, true)} <span className="muted">/ {brl(lim, true)}</span></b></div>
+                  <div className="hb-track budget">
+                    <div className={`hb-fill ${r > 1 ? "over" : r > dayFrac * 1.1 ? "ahead" : ""}`} style={{ width: `${Math.min(100, r * 100)}%` }} />
+                    <i style={{ left: `${dayFrac * 100}%` }} />
+                  </div>
+                  <span className="muted xsmall">{r > 1 ? `⚠ estourou em ${brl(used - lim)}` : r > dayFrac * 1.1 ? `▲ acima do ritmo · restam ${brl(lim - used)}` : `restam ${brl(lim - used)}`}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : (
+        <button className="btn" onClick={openConfig}>＋ Definir orçamento por categoria</button>
+      )}
+
+      <section className="card hero">
+        <span className="muted small">Gasto total · {nMonths === 1 ? monthLabel(months[0], true) : `${monthLabel(months[0], true)} a ${monthLabel(months[nMonths - 1], true)}`}</span>
+        <div className="hero-n">{brl(total)}</div>
+        {nMonths > 1 && <span className="muted small">média de {brl(total / nMonths)} por mês</span>}
+      </section>
+
+      <section className="card">
+        <h2>Por categoria</h2>
+        <p className="muted xsmall">Toque numa categoria para ver a evolução e as transações.</p>
+        <HBars
+          rows={[
+            ...shown.map((c) => ({ label: c.category, value: c.total, sub: `${pct(c.total / (total || 1))} · ${c.count} ${c.count === 1 ? "transação" : "transações"}${nMonths > 1 ? ` · ${brl(c.total / nMonths)}/mês` : ""}` })),
+            ...(rest > 0 ? [{ label: "Outras", value: rest }] : []),
+          ]}
+          onClick={(l) => l !== "Outras" && setSelCat(selCat === l ? null : l)}
+        />
+      </section>
+
+      <section className="card">
+        <div className="row-between">
+          <h2>{selCat ? selCat : "Gasto total"} · 12 meses</h2>
+          {selCat && <button className="chip" onClick={() => setSelCat(null)}>✕ limpar</button>}
+        </div>
+        <div className="chart">
+          <ResponsiveContainer width="100%" height={180}>
+            <BarChart data={series} barCategoryGap="22%">
+              <CartesianGrid vertical={false} stroke={C.grid} />
+              <XAxis dataKey="label" {...axisProps} interval={0} fontSize={10} />
+              <YAxis {...axisProps} tickFormatter={yFmt} width={34} />
+              <Tooltip content={<ChartTip />} cursor={{ fill: "rgba(255,255,255,.05)", stroke: "none" }} />
+              <Bar animationDuration={500} dataKey="valor" name={selCat || "Gastos"} fill={C.s2} radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+        {selCat && (
+          <button className="btn full" onClick={() => openExtrato({ category: selCat, months })}>Ver transações de {selCat}</button>
+        )}
+      </section>
+
+      <section className="card">
+        <h2>Gasto médio por dia da semana</h2>
+        <p className="muted xsmall">No período escolhido. Mostra em que dias você costuma gastar mais.</p>
+        <div className="chart">
+          <ResponsiveContainer width="100%" height={160}>
+            <BarChart data={weekday} barCategoryGap="22%">
+              <CartesianGrid vertical={false} stroke={C.grid} />
+              <XAxis dataKey="label" {...axisProps} />
+              <YAxis {...axisProps} tickFormatter={yFmt} width={34} />
+              <Tooltip content={<ChartTip />} cursor={{ fill: "rgba(255,255,255,.05)", stroke: "none" }} />
+              <Bar animationDuration={500} dataKey="valor" name="Média" fill={C.s1} radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>Onde você mais gastou</h2>
+        <ol className="rank">
+          {merchants.map((m, i) => (
+            <li key={m.name}>
+              <span className="muted">{i + 1}</span>
+              <div><b>{m.name}</b><span className="muted xsmall">{m.count}× · média {brl(m.total / m.count)}</span></div>
+              <b>{brl(m.total)}</b>
+            </li>
+          ))}
+        </ol>
+      </section>
+    </>
+  );
+}
+
+// ---------------- CARTÕES ----------------
+function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: Settings; openConfig: () => void }) {
+  const cards = data.accounts.filter((a) => a.type === "CREDIT");
+  const fc = useMemo(() => Object.fromEntries(cardForecast(data, settings, 4).map((f) => [f.account.id, f])), [data, settings]);
+  const accs = accountMap(data.accounts);
+  const { purchases, projection } = useMemo(() => futureInstallments(data), [data]);
+
+  const billsChart = useMemo(() => {
+    const byMonth: Record<string, Record<string, number>> = {};
+    for (const b of data.bills) {
+      const k = monthKey(b.dueDate);
+      byMonth[k] ??= {};
+      byMonth[k][b.accountId] = (byMonth[k][b.accountId] || 0) + b.totalAmount;
+    }
+    return Object.keys(byMonth).sort().slice(-12).map((k) => ({ label: monthLabel(k), tipLabel: monthLabel(k, true), ...byMonth[k] }));
+  }, [data.bills]);
+  const cardColors = [C.s1, C.s2, "#00a888", "#d28e05"];
+  const billCards = cards.filter((c) => data.bills.some((b) => b.accountId === c.id)).slice(0, 4);
+
+  if (!cards.length) return <div className="card">Nenhum cartão de crédito conectado.</div>;
+
+  return (
+    <>
+      {cards.map((c) => {
+        const limit = c.creditLimit || 0;
+        const used = limit ? limit - (c.availableCreditLimit ?? limit - c.balance) : c.balance;
+        const usedPct = limit ? used / limit : 0;
+        return (
+          <section key={c.id} className="card">
+            <div className="row-between">
+              <div><h2>{c.name}</h2><span className="muted xsmall">{c.institution}</span></div>
+              <b className="big">{brl(c.balance)}</b>
+            </div>
+            <p className="muted xsmall">Saldo informado pelo banco · fecha dia {fc[c.id]?.cycle.closeDay} · vence dia {fc[c.id]?.cycle.dueDay} <button className="link" onClick={openConfig}>ajustar</button></p>
+            {limit > 0 && (
+              <>
+                <div className="meter" role="meter" aria-valuenow={Math.round(usedPct * 100)} aria-valuemin={0} aria-valuemax={100}>
+                  <div style={{ width: `${Math.min(100, usedPct * 100)}%` }} />
+                </div>
+                <div className="row-between xsmall">
+                  <span>Limite usado {brl(used, true)} ({pct(usedPct)})</span>
+                  <span className="muted">disponível {brl(c.availableCreditLimit ?? limit - used, true)} de {brl(limit, true)}</span>
+                </div>
+              </>
+            )}
+            {fc[c.id] && (
+              <div className="cyc">
+                {fc[c.id].bills.slice(0, 3).map((bl) => (
+                  <details key={bl.dueKey} className="cyc-bill">
+                    <summary>
+                      <span>Vence {bl.dueDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" })} <span className="badge">{bl.status}</span></span>
+                      <b>{brl(bl.total)}</b>
+                    </summary>
+                    <p className="muted xsmall">
+                      Fecha {bl.closeDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" })} · lançado {brl(bl.posted)}
+                      {bl.installments > 0 && ` · parcelas a lançar ${brl(bl.installments)}`}
+                      {bl.estimated > 0 && ` · estimativa de novos gastos ${brl(bl.estimated)}`}
+                    </p>
+                    <ul className="list">
+                      {bl.txs.slice(0, 60).map((t) => (
+                        <li key={t.id}>
+                          <div><b>{t.description}</b><span className="muted xsmall">{new Date(t.date).toLocaleDateString("pt-BR")} · {catPt(t.category)}</span></div>
+                          <b className={t.amount > 0 ? "pos" : ""}>{brl(-t.amount)}</b>
+                        </li>
+                      ))}
+                      {bl.txs.length === 0 && <li className="muted xsmall">Nada lançado ainda.</li>}
+                    </ul>
+                  </details>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })}
+
+      {billsChart.length > 0 && (
+        <section className="card">
+          <h2>Histórico de faturas</h2>
+          <div className="chart">
+            <ResponsiveContainer width="100%" height={200}>
+              <BarChart data={billsChart} barGap={2} barCategoryGap="22%">
+                <CartesianGrid vertical={false} stroke={C.grid} />
+                <XAxis dataKey="label" {...axisProps} />
+                <YAxis {...axisProps} tickFormatter={yFmt} width={34} />
+                <Tooltip content={<ChartTip />} cursor={{ fill: "rgba(255,255,255,.05)", stroke: "none" }} />
+                {billCards.length > 1 && <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12 }} />}
+                {billCards.map((c, i) => (
+                  <Bar key={c.id} dataKey={c.id} name={c.name} fill={cardColors[i]} radius={[4, 4, 0, 0]} />
+                ))}
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
+      )}
+
+      <section className="card">
+        <h2>Parcelas que ainda vão cair</h2>
+        {purchases.length === 0 ? (
+          <p className="muted small">Nenhuma compra parcelada em aberto encontrada.</p>
+        ) : (
+          <>
+            <div className="stats3">
+              <Stat label="Total a pagar" value={brl(purchases.reduce((s, p) => s + p.totalLeft, 0), true)} />
+              <Stat label="Próx. mês" value={brl(projection[0]?.valor || 0, true)} />
+              <Stat label="Compras" value={String(purchases.length)} />
+            </div>
+            <div className="chart">
+              <ResponsiveContainer width="100%" height={160}>
+                <BarChart data={projection.map((p) => ({ ...p, tipLabel: p.label }))} barCategoryGap="22%">
+                  <CartesianGrid vertical={false} stroke={C.grid} />
+                  <XAxis dataKey="label" {...axisProps} fontSize={10} />
+                  <YAxis {...axisProps} tickFormatter={yFmt} width={34} />
+                  <Tooltip content={<ChartTip />} cursor={{ fill: "rgba(255,255,255,.05)", stroke: "none" }} />
+                  <Bar animationDuration={500} dataKey="valor" name="Parcelas" fill={C.s1} radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            <ul className="list">
+              {purchases.map((p, i) => (
+                <li key={i}>
+                  <div><b>{p.description}</b><span className="muted xsmall">{accs[p.accountId]?.name} · parcela {p.progress} · {brl(p.value)}/mês</span></div>
+                  <b>{brl(p.totalLeft)}</b>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </section>
+    </>
+  );
+}
+
+// ---------------- INVESTIMENTOS ----------------
+function Invest({ data }: { data: FinanceData }) {
+  const inv = [...data.investments].sort((a, b) => b.balance - a.balance);
+  const total = inv.reduce((s, i) => s + i.balance, 0);
+  const invested = inv.reduce((s, i) => s + (i.amountInvested ?? 0), 0);
+  const profit = inv.reduce((s, i) => s + (i.amountProfit ?? 0), 0);
+  const byType: Record<string, number> = {};
+  for (const i of inv) byType[INV_TYPE[i.type] || i.type] = (byType[INV_TYPE[i.type] || i.type] || 0) + i.balance;
+  const byInst: Record<string, number> = {};
+  for (const i of inv) byInst[i.institution] = (byInst[i.institution] || 0) + i.balance;
+
+  if (!inv.length) return <div className="card">Nenhum investimento encontrado nas conexões. Alguns bancos só enviam investimentos via Open Finance.</div>;
+
+  return (
+    <>
+      <section className="card hero">
+        <span className="muted small">Total investido</span>
+        <div className="hero-n">{brl(total)}</div>
+        <div className="stats3">
+          <Stat label="Aplicado" value={invested ? brl(invested, true) : "—"} />
+          <Stat label="Rendimento" value={profit ? brl(profit, true) : "—"} tone={profit >= 0 ? "pos" : "neg"} />
+          <Stat label="Rent. total" value={invested ? pct(profit / invested) : "—"} />
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>Por tipo</h2>
+        <HBars rows={Object.entries(byType).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value, sub: pct(value / total) }))} />
+      </section>
+
+      {Object.keys(byInst).length > 1 && (
+        <section className="card">
+          <h2>Por instituição</h2>
+          <HBars rows={Object.entries(byInst).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value, sub: pct(value / total) }))} />
+        </section>
+      )}
+
+      <section className="card">
+        <h2>Ativos</h2>
+        <ul className="list">
+          {inv.map((i) => (
+            <li key={i.id}>
+              <div>
+                <b>{i.name}</b>
+                <span className="muted xsmall">
+                  {INV_TYPE[i.type] || i.type} · {i.institution}
+                  {i.lastTwelveMonthsRate !== undefined && ` · 12m ${pct(i.lastTwelveMonthsRate)}`}
+                  {i.lastMonthRate !== undefined && ` · mês ${pct(i.lastMonthRate)}`}
+                  {i.dueDate && ` · vence ${new Date(i.dueDate).toLocaleDateString("pt-BR")}`}
+                </span>
+              </div>
+              <div className="right">
+                <b>{brl(i.balance)}</b>
+                {i.amountProfit !== undefined && <span className={`xsmall ${i.amountProfit >= 0 ? "pos" : "neg"}`}>{i.amountProfit >= 0 ? "+" : ""}{brl(i.amountProfit)}</span>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </>
+  );
+}
+
+// ---------------- EXTRATO ----------------
+function Extrato({ data, settings, initial, onEdit }: {
+  data: FinanceData; settings: Settings; initial: { category?: string; months?: string[] }; onEdit: (t: Transaction) => void;
+}) {
+  const [mode, setMode] = useState<"cal" | "list">(initial.category ? "list" : "cal");
+  const [q, setQ] = useState("");
+  const [acc, setAcc] = useState("");
+  const [cat, setCat] = useState(initial.category || "");
+  const [month, setMonth] = useState(initial.months?.length === 1 ? initial.months[0] : "");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [onlyNotes, setOnlyNotes] = useState(false);
+  const [hideInternal, setHideInternal] = useState(true);
+  const [limit, setLimit] = useState(100);
+  const accs = accountMap(data.accounts);
+
+  const allCats = useMemo(() => [...new Set(data.transactions.map((t) => catPt(t.category)))].sort(), [data]);
+  const allMonths = useMemo(() => [...new Set(data.transactions.map((t) => monthKey(t.date)))].sort().reverse(), [data]);
+  const monthSet = useMemo(
+    () => (!month && initial.months && initial.category === cat ? new Set(initial.months) : null),
+    [month, initial, cat],
+  );
+
+  const list = useMemo(() => {
+    const qq = q.trim().toLowerCase();
+    return data.transactions
+      .filter((t) => {
+        const d = t.date.slice(0, 10);
+        return (!acc || t.accountId === acc) &&
+          (!cat || catPt(t.category) === cat) &&
+          (month === "custom" ? (!from || d >= from) && (!to || d <= to) : !month || monthKey(t.date) === month) &&
+          (!monthSet || monthSet.has(monthKey(t.date))) &&
+          (!hideInternal || !isInternal(t)) &&
+          (!onlyNotes || Boolean(t.note)) &&
+          (!qq || t.description.toLowerCase().includes(qq) || (t.merchant || "").toLowerCase().includes(qq) || (t.note || "").toLowerCase().includes(qq));
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [data, q, acc, cat, month, from, to, hideInternal, onlyNotes, monthSet]);
+
+  const totIn = list.reduce((s, t) => s + (t.amount > 0 ? t.amount : 0), 0);
+  const totOut = list.reduce((s, t) => s + (t.amount < 0 ? -t.amount : 0), 0);
+
+  const groups: [string, Transaction[]][] = [];
+  for (const t of list.slice(0, limit)) {
+    const d = t.date.slice(0, 10);
+    if (!groups.length || groups[groups.length - 1][0] !== d) groups.push([d, []]);
+    groups[groups.length - 1][1].push(t);
+  }
+
+  const exportCsv = () => {
+    const rows = [["data", "descricao", "categoria", "conta", "valor", "observacao"], ...list.map((t) => [t.date.slice(0, 10), t.description, catPt(t.category), accs[t.accountId]?.name || "", t.amount.toFixed(2).replace(".", ","), t.note || ""])];
+    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv" }));
+    a.download = "extrato.csv";
+    a.click();
+  };
+
+  return (
+    <>
+      <div className="seg">
+        <button className={mode === "cal" ? "on" : ""} onClick={() => setMode("cal")}>▦ Calendário</button>
+        <button className={mode === "list" ? "on" : ""} onClick={() => setMode("list")}>≡ Lista</button>
+      </div>
+
+      {mode === "cal" ? (
+        <Calendario data={data} settings={settings} onEdit={onEdit} />
+      ) : (
+        <>
+          <section className="card filters">
+            <input type="search" placeholder="Buscar descrição, loja ou observação…" value={q} onChange={(e) => setQ(e.target.value)} />
+            <div className="grid2">
+              <select value={acc} onChange={(e) => setAcc(e.target.value)}>
+                <option value="">Todas as contas</option>
+                {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+              <select value={month} onChange={(e) => setMonth(e.target.value)}>
+                <option value="">{monthSet ? "Período do filtro" : "Todos os meses"}</option>
+                <option value="custom">Escolher datas…</option>
+                {allMonths.map((m) => <option key={m} value={m}>{monthLabel(m, true)}</option>)}
+              </select>
+              {month === "custom" && (
+                <>
+                  <label className="field">De<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+                  <label className="field">Até<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+                </>
+              )}
+              <select value={cat} onChange={(e) => setCat(e.target.value)}>
+                <option value="">Todas as categorias</option>
+                {allCats.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+              <div className="checks">
+                <label className="check"><input type="checkbox" checked={hideInternal} onChange={(e) => setHideInternal(e.target.checked)} /> Ocultar transf. internas</label>
+                <label className="check"><input type="checkbox" checked={onlyNotes} onChange={(e) => setOnlyNotes(e.target.checked)} /> Só com observação</label>
+              </div>
+            </div>
+            <div className="row-between small">
+              <span>{list.length} {list.length === 1 ? "transação" : "transações"} · <span className="pos">+{brl(totIn, true)}</span> · <span className="neg">−{brl(totOut, true)}</span></span>
+              <button className="chip" onClick={exportCsv}>⇩ CSV</button>
+            </div>
+          </section>
+
+          <section className="card tx">
+            <p className="muted xsmall">Toque numa transação para anotar ou trocar a categoria.</p>
+            {groups.length === 0 && <p className="muted small">Nada encontrado.</p>}
+            {groups.map(([d, txs]) => (
+              <div key={d}>
+                <div className="tx-day">{new Date(d + "T12:00:00").toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "short", year: "numeric" })}</div>
+                {txs.map((t) => <TxRow key={t.id} t={t} accName={accs[t.accountId]?.name} onClick={() => onEdit(t)} />)}
+              </div>
+            ))}
+            {list.length > limit && <button className="btn full" onClick={() => setLimit(limit + 200)}>Mostrar mais</button>}
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+

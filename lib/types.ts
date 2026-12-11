@@ -1,0 +1,71 @@
+export type AccountType = "BANK" | "CREDIT";
+
+export interface Account {
+  id: string;
+  itemId: string;
+  institution: string;
+  name: string;
+  type: AccountType;
+  subtype: string;
+  balance: number;
+  creditLimit?: number;
+  availableCreditLimit?: number;
+  balanceCloseDate?: string;
+  balanceDueDate?: string;
+}
+
+export interface Transaction {
+  id: string;
+  accountId: string;
+  date: string; // ISO
+  description: string;
+  amount: number; // signed: + entrada, - saída
+  category: string;
+  merchant?: string;
+  installmentNumber?: number;
+  totalInstallments?: number;
+  note?: string; // observação sua (salva no aparelho)
+  originalCategory?: string; // categoria da Pluggy, quando você trocou
+}
+
+export interface Bill {
+  id: string;
+  accountId: string;
+  dueDate: string;
+  totalAmount: number;
+  minimumPaymentAmount?: number;
+}
+
+export interface Investment {
+  id: string;
+  itemId: string;
+  institution: string;
+  name: string;
+  type: string;
+  subtype?: string;
+  balance: number;
+  amountInvested?: number;
+  amountProfit?: number;
+  lastMonthRate?: number;
+  lastTwelveMonthsRate?: number;
+  dueDate?: string;
+}
+
+export interface ItemInfo {
+  id: string;
+  institution: string;
+  status: string;
+  lastUpdatedAt?: string;
+  error?: string;
+}
+
+export interface FinanceData {
+  demo: boolean;
+  fetchedAt: string;
+  items: ItemInfo[];
+  accounts: Account[];
+  transactions: Transaction[];
+  bills: Bill[];
+  investments: Investment[];
+  warnings: string[];
+}

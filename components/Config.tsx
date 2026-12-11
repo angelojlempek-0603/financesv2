@@ -1,0 +1,262 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { startRegistration } from "@simplewebauthn/browser";
+import type { FinanceData } from "@/lib/types";
+import { DEFAULT_SETTINGS, type ManualBill, type Settings, type SyncStatus } from "@/lib/settings";
+import { cardCycle } from "@/lib/forecast";
+import { brl, lastMonths, spendByCategory } from "@/lib/analytics";
+
+const numOrUndef = (v: string) => (v === "" ? undefined : Math.min(31, Math.max(1, Number(v))));
+
+export default function Config({ data, settings, setSettings, syncStatus, onClose }: {
+  data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void; syncStatus: SyncStatus; onClose: () => void;
+}) {
+  const cards = data.accounts.filter((a) => a.type === "CREDIT");
+  const cats = useMemo(() => spendByCategory(data, new Set(lastMonths(4).slice(0, 3))), [data]);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [nb, setNb] = useState<ManualBill>({ id: "", name: "", amount: 0, repeat: "monthly", dueDay: 10 });
+
+  const setCard = (id: string, field: "closeDay" | "dueDay", v: string) =>
+    setSettings((s) => ({ ...s, cards: { ...s.cards, [id]: { ...s.cards[id], [field]: numOrUndef(v) } } }));
+  const setBudget = (cat: string, v: string) =>
+    setSettings((s) => {
+      const budgets = { ...s.budgets };
+      if (!v || Number(v) <= 0) delete budgets[cat];
+      else budgets[cat] = Number(v);
+      return { ...s, budgets };
+    });
+  const addBill = () => {
+    if (!nb.name || !nb.amount) return;
+    setSettings((s) => ({ ...s, bills: [...s.bills, { ...nb, id: String(Date.now()) }] }));
+    setNb({ id: "", name: "", amount: 0, repeat: "monthly", dueDay: 10 });
+  };
+  const exportJson = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(settings, null, 2)], { type: "application/json" }));
+    a.download = "financas-config.json";
+    a.click();
+  };
+  const importJson = async (f?: File) => {
+    if (!f) return;
+    try {
+      const j = JSON.parse(await f.text());
+      setSettings(() => ({ ...DEFAULT_SETTINGS, ...j }));
+      alert("Configurações importadas.");
+    } catch {
+      alert("Arquivo inválido.");
+    }
+  };
+
+  return (
+    <>
+      <div className="row-between">
+        <h1 style={{ fontSize: 18 }}>Configurações</h1>
+        <button className="chip" onClick={onClose}>✕ Fechar</button>
+      </div>
+      {syncStatus === "local" ? (
+        <p className="muted xsmall">💾 Salvas só neste aparelho. Ligue o banco de dados na Vercel (veja o README) para sincronizar entre celular e PC.</p>
+      ) : (
+        <p className={`xsmall ${syncStatus === "erro" ? "neg" : "pos"}`}>
+          ☁ {{ carregando: "Carregando…", sincronizado: "Sincronizado com o servidor", salvando: "Salvando…", erro: "Erro ao salvar no servidor (ficou salvo neste aparelho)", local: "" }[syncStatus]}
+        </p>
+      )}
+
+      <Biometria />
+
+      <section className="card">
+        <h2>Cartões: fechamento e vencimento</h2>
+        <p className="muted xsmall">Deixe vazio para usar a data informada pelo banco. Compras feitas depois do fechamento entram na fatura seguinte.</p>
+        {cards.length === 0 && <p className="muted small">Nenhum cartão conectado.</p>}
+        {cards.map((c) => {
+          const cyc = cardCycle(c, { ...settings, cards: {} });
+          const cfg = settings.cards[c.id] || {};
+          return (
+            <div key={c.id} className="cfg-card">
+              <b>{c.name}</b>
+              <span className="muted xsmall">{c.institution} · banco informa: fecha dia {cyc.closeDay}, vence dia {cyc.dueDay}{cyc.source === "padrão" ? " (estimado)" : ""}</span>
+              <div className="grid2">
+                <label className="field">Dia de fechamento
+                  <input type="number" inputMode="numeric" min={1} max={31} placeholder={String(cyc.closeDay)} value={cfg.closeDay ?? ""} onChange={(e) => setCard(c.id, "closeDay", e.target.value)} />
+                </label>
+                <label className="field">Dia de vencimento
+                  <input type="number" inputMode="numeric" min={1} max={31} placeholder={String(cyc.dueDay)} value={cfg.dueDay ?? ""} onChange={(e) => setCard(c.id, "dueDay", e.target.value)} />
+                </label>
+              </div>
+            </div>
+          );
+        })}
+      </section>
+
+      <section className="card">
+        <h2>Contas a pagar</h2>
+        <p className="muted xsmall">A Pluggy não traz boletos pendentes. Cadastre aqui o que vai vencer: entra na previsão e no calendário.</p>
+        <ul className="list">
+          {settings.bills.map((b) => (
+            <li key={b.id}>
+              <div>
+                <b>{b.name}</b>
+                <span className="muted xsmall">
+                  {b.repeat === "monthly" ? `todo dia ${b.dueDay}${b.until ? ` até ${b.until.split("-").reverse().join("/")}` : ""}` : `em ${b.date?.split("-").reverse().join("/")}`}
+                </span>
+              </div>
+              <div className="right">
+                <b>{brl(b.amount)}</b>
+                <button className="link" onClick={() => setSettings((s) => ({ ...s, bills: s.bills.filter((x) => x.id !== b.id) }))}>remover</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+        <div className="form">
+          <input placeholder="Nome (ex.: IPVA, escola, boleto internet)" value={nb.name} onChange={(e) => setNb({ ...nb, name: e.target.value })} />
+          <div className="grid2">
+            <input type="number" inputMode="decimal" placeholder="Valor (R$)" value={nb.amount || ""} onChange={(e) => setNb({ ...nb, amount: Number(e.target.value) })} />
+            <select value={nb.repeat} onChange={(e) => setNb({ ...nb, repeat: e.target.value as ManualBill["repeat"] })}>
+              <option value="monthly">Todo mês</option>
+              <option value="once">Uma vez</option>
+            </select>
+            {nb.repeat === "monthly" ? (
+              <>
+                <label className="field">Dia do vencimento
+                  <input type="number" min={1} max={31} value={nb.dueDay ?? ""} onChange={(e) => setNb({ ...nb, dueDay: numOrUndef(e.target.value) })} />
+                </label>
+                <label className="field">Até (opcional)
+                  <input type="month" value={nb.until ?? ""} onChange={(e) => setNb({ ...nb, until: e.target.value || undefined })} />
+                </label>
+              </>
+            ) : (
+              <label className="field">Data
+                <input type="date" value={nb.date ?? ""} onChange={(e) => setNb({ ...nb, date: e.target.value })} />
+              </label>
+            )}
+          </div>
+          <button className="btn primary" onClick={addBill} disabled={!nb.name || !nb.amount || (nb.repeat === "once" && !nb.date)}>Adicionar conta</button>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>Renda mensal esperada</h2>
+        <p className="muted xsmall">Opcional. Se vazio, a previsão usa as entradas recorrentes detectadas (salário etc.).</p>
+        <input className="inp" type="number" inputMode="decimal" placeholder="Ex.: 14500" value={settings.incomeOverride ?? ""}
+          onChange={(e) => setSettings((s) => ({ ...s, incomeOverride: e.target.value ? Number(e.target.value) : undefined }))} />
+      </section>
+
+      <section className="card">
+        <h2>Orçamento mensal por categoria</h2>
+        <p className="muted xsmall">Aparece na aba Gastos com o quanto já foi usado no mês. Ao lado, a média dos últimos 3 meses.</p>
+        <ul className="list">
+          {cats.slice(0, 20).map((c) => (
+            <li key={c.category}>
+              <div><b>{c.category}</b><span className="muted xsmall">média {brl(c.total / 3)}/mês</span></div>
+              <input className="inp small-inp" type="number" inputMode="decimal" placeholder="sem limite" value={settings.budgets[c.category] ?? ""} onChange={(e) => setBudget(c.category, e.target.value)} />
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="card">
+        <h2>Previsão</h2>
+        <label className="field">Quantos meses prever
+          <select value={settings.forecastMonths} onChange={(e) => setSettings((s) => ({ ...s, forecastMonths: Number(e.target.value) }))}>
+            {[3, 6, 9, 12].map((n) => <option key={n} value={n}>{n} meses</option>)}
+          </select>
+        </label>
+      </section>
+
+      <section className="card">
+        <h2>Contas consideradas</h2>
+        <p className="muted xsmall">Desmarque contas que não quer nas análises (ex.: conta da empresa).</p>
+        <ul className="list">
+          {data.accounts.map((a) => (
+            <li key={a.id}>
+              <label className="check grow">
+                <input type="checkbox" checked={!settings.hiddenAccounts.includes(a.id)}
+                  onChange={() => setSettings((s) => ({ ...s, hiddenAccounts: s.hiddenAccounts.includes(a.id) ? s.hiddenAccounts.filter((x) => x !== a.id) : [...s.hiddenAccounts, a.id] }))} />
+                <div><b>{a.name}</b><span className="muted xsmall">{a.institution} · {a.type === "CREDIT" ? "Cartão" : "Conta"}</span></div>
+              </label>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="card">
+        <h2>Backup</h2>
+        <div className="grid2">
+          <button className="btn" onClick={exportJson}>⇩ Exportar</button>
+          <button className="btn" onClick={() => fileRef.current?.click()}>⇧ Importar</button>
+        </div>
+        <input ref={fileRef} type="file" accept="application/json" hidden onChange={(e) => importJson(e.target.files?.[0])} />
+      </section>
+    </>
+  );
+}
+
+const LOCKS = [
+  { v: 1, l: "1 minuto" }, { v: 5, l: "5 minutos" }, { v: 30, l: "30 minutos" }, { v: 240, l: "4 horas" }, { v: 1440, l: "1 dia" }, { v: 10080, l: "7 dias" },
+];
+
+function Biometria() {
+  const [st, setSt] = useState<{ available: boolean; passkeys: { id: string; label: string; createdAt: string }[]; lockMinutes: number } | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const load = () => fetch("/api/passkey", { cache: "no-store" }).then((r) => r.json()).then(setSt).catch(() => setSt(null));
+  useEffect(() => { load(); }, []);
+
+  const add = async () => {
+    setMsg(null);
+    try {
+      const opts = await (await fetch("/api/passkey/register", { cache: "no-store" })).json();
+      if (opts.error) throw new Error(opts.error);
+      const response = await startRegistration({ optionsJSON: opts });
+      const label = /android/i.test(navigator.userAgent) ? "Android" : /iphone|ipad/i.test(navigator.userAgent) ? "iPhone" : /mac/i.test(navigator.userAgent) ? "Mac" : /windows/i.test(navigator.userAgent) ? "Windows" : "Aparelho";
+      const r = await fetch("/api/passkey/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ response, label }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error);
+      setMsg("✓ Biometria ativada neste aparelho.");
+      load();
+    } catch (e: any) {
+      setMsg(e?.name === "InvalidStateError" ? "Este aparelho já está cadastrado." : e?.name === "NotAllowedError" ? "Cancelado." : `Não deu certo: ${e.message}`);
+    }
+  };
+  const remove = async (id: string) => {
+    if (!confirm("Remover a biometria deste aparelho?")) return;
+    await fetch(`/api/passkey?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    load();
+  };
+  const setLock = async (m: number) => {
+    await fetch("/api/passkey", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lockMinutes: m }) });
+    await fetch("/api/ping", { method: "POST" });
+    load();
+  };
+
+  return (
+    <section className="card">
+      <h2>🔒 Biometria</h2>
+      {!st ? (
+        <p className="muted small">Carregando…</p>
+      ) : !st.available ? (
+        <p className="muted xsmall">Para usar digital ou reconhecimento facial, ligue primeiro o banco de dados na Vercel (passo 5 do guia).</p>
+      ) : (
+        <>
+          <p className="muted xsmall">Usa a digital, o rosto ou o PIN do próprio aparelho. A biometria nunca sai do seu celular: o app só recebe uma confirmação assinada. A senha continua funcionando como reserva.</p>
+          <ul className="list">
+            {st.passkeys.map((k) => (
+              <li key={k.id}>
+                <div><b>{k.label}</b><span className="muted xsmall">ativado em {new Date(k.createdAt).toLocaleDateString("pt-BR")}</span></div>
+                <button className="link" onClick={() => remove(k.id)}>remover</button>
+              </li>
+            ))}
+          </ul>
+          <button className="btn primary full" onClick={add}>Ativar biometria neste aparelho</button>
+          {st.passkeys.length > 0 && (
+            <label className="field" style={{ marginTop: 12 }}>Pedir de novo depois de o app ficar fechado por
+              <select value={st.lockMinutes} onChange={(e) => setLock(Number(e.target.value))}>
+                {LOCKS.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
+              </select>
+            </label>
+          )}
+          {msg && <p className="small">{msg}</p>}
+        </>
+      )}
+    </section>
+  );
+}
