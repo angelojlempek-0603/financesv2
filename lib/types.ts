@@ -66,7 +66,10 @@ export interface ItemInfo {
   institution: string;
   status: string;
   lastUpdatedAt?: string;
+  nextAutoSyncAt?: string;
   error?: string;
+  /** conexão via Meu Pluggy: atualiza sozinha a cada 24h e não aceita atualização manual */
+  meuPluggy?: boolean;
 }
 
 export interface FinanceData {
@@ -80,4 +83,5 @@ export interface FinanceData {
   warnings: string[];
   /** seu nome (primeiras palavras), para reconhecer PIX entre suas contas pela descrição */
   ownNames?: string[];
+
 }

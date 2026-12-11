@@ -56,6 +56,10 @@ Serve para as configurações, notas e categorias ficarem iguais em todos os apa
 
 O plano grátis do Upstash (256 MB e 500 mil comandos/mês) sobra para uso pessoal. Só há cobrança se você cadastrar um cartão e mudar de plano.
 
+## Atualização dos dados
+
+Conexões feitas pelo **Meu Pluggy** são atualizadas automaticamente pelo próprio Meu Pluggy a cada 24 horas e não aceitam atualização manual. O app mostra, em Resumo → Conexões, de quando são os dados. O botão ↻ apenas busca na Pluggy o que já foi coletado.
+
 ## 5. Biometria (opcional, precisa do passo 4)
 
 1. Abra o app **no celular**, entre com a senha e vá em **⚙ → Biometria → Ativar biometria neste aparelho**.

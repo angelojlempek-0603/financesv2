@@ -382,7 +382,8 @@ function Resumo({ data, settings, onSync, goPrev }: { data: FinanceData; setting
               <div>
                 <b>{i.institution}</b>
                 <span className="muted xsmall">
-                  {i.lastUpdatedAt ? `sincronizado ${new Date(i.lastUpdatedAt).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}` : "—"}
+                  {i.lastUpdatedAt ? `dados de ${new Date(i.lastUpdatedAt).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}` : "—"}
+                  {i.nextAutoSyncAt ? ` · próxima ${new Date(i.nextAutoSyncAt).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}` : ""}
                   {i.error ? ` · ${i.error}` : ""}
                 </span>
               </div>
@@ -392,7 +393,15 @@ function Resumo({ data, settings, onSync, goPrev }: { data: FinanceData; setting
             </li>
           ))}
         </ul>
-        <button className="btn full" onClick={onSync}>Sincronizar com os bancos agora</button>
+        {data.items.some((i) => i.meuPluggy) && (
+          <p className="muted xsmall note">
+            Suas conexões vêm do Meu Pluggy, que busca os dados nos bancos sozinho a cada 24 horas. Não dá para forçar antes disso.
+            O botão ↻ no topo só traz para o app o que a Pluggy já tem.
+          </p>
+        )}
+        {data.items.some((i) => !i.meuPluggy) && (
+          <button className="btn full" onClick={onSync}>Sincronizar com os bancos agora</button>
+        )}
       </section>
     </>
   );

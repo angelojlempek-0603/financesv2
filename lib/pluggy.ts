@@ -179,6 +179,8 @@ export async function loadFinanceData(force = false, includeRaw = false): Promis
         institution,
         status: item.status,
         lastUpdatedAt: item.lastUpdatedAt || item.updatedAt,
+        nextAutoSyncAt: item.nextAutoSyncAt || undefined,
+        meuPluggy: /meu ?pluggy/i.test(item.connector?.name || ""),
         error: item.error?.message,
       });
     } catch (e: any) {
@@ -292,18 +294,28 @@ export async function loadFinanceData(force = false, includeRaw = false): Promis
   return data;
 }
 
-/** Pede à Pluggy para sincronizar os itens de novo (PATCH /items/:id). */
+/**
+ * Pede à Pluggy para sincronizar os itens de novo (PATCH /items/:id).
+ * Conexões do Meu Pluggy não aceitam atualização manual (o Meu Pluggy atualiza sozinho a cada 24h),
+ * então são puladas.
+ */
 export async function refreshItems(): Promise<string[]> {
   const key = await apiKey();
   const results: string[] = [];
   for (const id of itemIds()) {
+    const item = await get<any>(`/items/${id}`).catch(() => null);
+    const name = item?.connector?.name || id.slice(0, 8);
+    if (/meu ?pluggy/i.test(item?.connector?.name || "")) {
+      results.push(`${name}: atualiza sozinho a cada 24h (não aceita atualização manual)`);
+      continue;
+    }
     const res = await fetch(`${BASE}/items/${id}`, {
       method: "PATCH",
       headers: { "X-API-KEY": key, "Content-Type": "application/json" },
       body: "{}",
       cache: "no-store",
     });
-    results.push(`${id.slice(0, 8)}…: ${res.ok ? "atualização iniciada" : `erro ${res.status}`}`);
+    results.push(`${name}: ${res.ok ? "atualização iniciada" : `erro ${res.status}`}`);
   }
   cachedData = null;
   return results;

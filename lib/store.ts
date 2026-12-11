@@ -54,3 +54,4 @@ export async function saveBioConfig(c: { lockMinutes: number }) {
   if (!redis) throw new Error("Banco de dados não configurado");
   await redis.set(BIO, c);
 }
+
