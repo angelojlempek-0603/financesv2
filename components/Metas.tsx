@@ -32,8 +32,9 @@ export default function Metas({ data, settings, setSettings }: {
   const [editing, setEditing] = useState<Goal | "new" | null>(null);
   const goals = allGoals(settings);
   const method = settings.goalMethod || "grandes";
-  const results = useMemo(() => goals.map((g) => computeGoal(g, data, month, method)), [goals, data, month, method]); // eslint-disable-line
+  const results = useMemo(() => goals.map((g) => computeGoal(g, data, month, method, settings)), [goals, data, month, method, settings]); // eslint-disable-line
   const suggestions = useMemo(() => suggestGoals(data, settings), [data, settings]);
+  const accs = useMemo(() => Object.fromEntries(data.accounts.map((a) => [a.id, a.name])), [data]);
   const onTrack = results.filter((r) => r.status === "ok" || r.status === "atingida").length;
   const isCur = month === cur;
 
@@ -75,7 +76,7 @@ export default function Metas({ data, settings, setSettings }: {
         </>
       )}
 
-      {results.map((r) => <GoalCard key={r.goal.id} r={r} onEdit={() => setEditing(r.goal)} />)}
+      {results.map((r) => <GoalCard key={r.goal.id} r={r} accs={accs} onEdit={() => setEditing(r.goal)} />)}
 
       {suggestions.length > 0 && (
         <section className="card">
@@ -112,8 +113,9 @@ export default function Metas({ data, settings, setSettings }: {
   );
 }
 
-function GoalCard({ r, onEdit }: { r: GoalResult; onEdit: () => void }) {
-  const st = r.method === "grandes" && r.status === "atencao" ? { label: "Pode estourar", cls: "warn" } : STATUS[r.status];
+function GoalCard({ r, onEdit, accs }: { r: GoalResult; onEdit: () => void; accs: Record<string, string> }) {
+  const [open, setOpen] = useState(false);
+  const st = r.goal.type === "sobrar" && r.status === "atencao" ? { label: "Abaixo da meta", cls: "warn" } : r.method === "grandes" && r.status === "atencao" ? { label: "Pode estourar", cls: "warn" } : STATUS[r.status];
   const bm = r.big;
   const isSave = r.goal.type === "sobrar";
   const fill = isSave ? Math.max(0, r.value) / r.goal.target : r.value / r.goal.target;
@@ -129,10 +131,49 @@ function GoalCard({ r, onEdit }: { r: GoalResult; onEdit: () => void }) {
         <span className={`gstatus ${st.cls}`}>{st.label}</span>
       </div>
 
-      <div className="goal-num">
+      <button className="goal-num goal-num-btn" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <Money v={r.value} className="goal-money" />
-        <span className="muted small">{isSave ? "sobrou até agora" : `gasto (${pct(Math.max(0, fill))})`}</span>
-      </div>
+        <span className="muted small">{isSave ? (r.isCurrent ? "deve sobrar no fim do mês" : "sobrou no mês") : `gasto (${pct(Math.max(0, fill))})`}</span>
+        <span className="goal-see">{open ? "fechar" : isSave ? "ver a conta" : `ver os ${r.txs.length} gastos`}</span>
+      </button>
+      {open && (
+        <div className="goal-txs">
+          {r.goal.type === "cartao" && <p className="muted xsmall">Compras feitas neste mês no cartão (pela data da compra, não pela fatura).</p>}
+          {isSave && r.cash && (
+            <div className="cash-sum">
+              <div><span>Entrou nas contas</span><b className="pos">+{brl(r.cash.received)}</b></div>
+              <div><span>Saiu das contas (boletos, pix, débitos)</span><b>−{brl(r.cash.bankSpent)}</b></div>
+              <div><span>Faturas de cartão pagas</span><b>−{brl(r.cash.cardPaid)}</b></div>
+              <div className="cash-tot"><span>Sobrou até agora</span><b>{brl(r.cash.now)}</b></div>
+              {r.isCurrent && (
+                <>
+                  {r.cash.pending.map((d, i) => (
+                    <div key={i} className="cash-pend">
+                      <span>{d.kind === "entrada" ? "Ainda vai entrar: " : "Ainda vai sair: "}{d.label}{d.sub ? <small className="muted"> · {d.sub}</small> : null}</span>
+                      <b className={d.kind === "entrada" ? "pos" : ""}>{d.kind === "entrada" ? "+" : "−"}{brl(d.value)}</b>
+                    </div>
+                  ))}
+                  <div className="cash-tot"><span>Deve sobrar no dia {r.series.length}</span><b>{brl(r.cash.end)}</b></div>
+                </>
+              )}
+              <p className="muted xsmall">As compras no cartão deste mês só contam quando a fatura vence. O que ainda vai entrar e sair segue a aba Previsão. Abaixo, o que já saiu:</p>
+            </div>
+          )}
+          {r.txs.length === 0 && <p className="muted small">Nenhum gasto ainda neste mês.</p>}
+          {r.txs.map((t) => (
+            <div key={t.id} className="goal-tx">
+              <div>
+                <b>{t.description}</b>
+                <span className="muted xsmall">
+                  {new Date(t.date).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })} · {catPt(t.category)} · {accs[t.accountId] || ""}
+                  {t.totalInstallments && t.totalInstallments > 1 ? ` · ${t.installmentNumber}/${t.totalInstallments}` : ""}
+                </span>
+              </div>
+              <b>{brl(-t.amount)}</b>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="gbar" role="meter" aria-valuenow={Math.round(fill * 100)} aria-valuemin={0} aria-valuemax={100} aria-label={r.title}>
         <div className="gbar-fill" style={{ width: `${Math.min(100, Math.max(0, fill) * 100)}%` }} />
@@ -146,9 +187,14 @@ function GoalCard({ r, onEdit }: { r: GoalResult; onEdit: () => void }) {
       <p className="goal-msg small">
         {r.isCurrent
           ? isSave
-            ? r.room >= 0
-              ? <>Você ainda pode gastar <b>{brl(r.room)}</b> até o fim do mês ({brl(r.perDay)}/dia) e bater a meta, com a renda que já entrou.</>
-              : <>Faltam <b>{brl(-r.room)}</b> para a meta com a renda que já entrou. Se ainda vai entrar dinheiro este mês, isso muda.</>
+            ? r.cash
+              ? <>Entrou {brl(r.cash.received)}, saiu {brl(r.cash.bankSpent + r.cash.cardPaid)}{r.cash.pendingIn + r.cash.pendingOut > 0 ? <> e ainda {r.cash.pendingIn > 0 ? <>entram {brl(r.cash.pendingIn)} e </> : null}saem {brl(r.cash.pendingOut)}</> : null}.{" "}
+                  {r.room >= 0
+                    ? <>Sobra <b>{brl(r.room)}</b> acima da meta para gastos extras no débito/pix até o fim do mês.</>
+                    : <>Faltam <b>{brl(-r.room)}</b> para a meta.</>}</>
+              : r.room >= 0
+                ? <>Você ainda pode gastar <b>{brl(r.room)}</b> até o fim do mês ({brl(r.perDay)}/dia) e bater a meta, com a renda que já entrou.</>
+                : <>Faltam <b>{brl(-r.room)}</b> para a meta com a renda que já entrou. Se ainda vai entrar dinheiro este mês, isso muda.</>
             : bm && !isSave
               ? <>
                   {bm.high - bm.low < 1

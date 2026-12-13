@@ -133,13 +133,25 @@ function assignCardTx(txs: Transaction[], c: Cycle, billDue: Map<string, string>
       out.set(t.id, official ?? dueMonthFor(txDate(t.date), c));
     }
   }
+  // A Pluggy marca com billId as compras das faturas já fechadas. Uma compra sem billId que o
+  // ciclo jogaria na última fatura fechada na verdade ficou para a fatura seguinte
+  // (ex.: compras no próprio dia do fechamento).
+  const billed = new Set(txs.filter((t) => t.billId && billDue.has(t.billId)).map((t) => billDue.get(t.billId!)!));
+  const lastClosed = [...billed].sort().pop();
+  if (lastClosed)
+    for (const t of txs) {
+      if (t.billId || isFuture(t)) continue;
+      if (out.get(t.id) === lastClosed) out.set(t.id, addMonths(lastClosed, 1));
+    }
   for (const g of groups.values()) {
     // alguns bancos repetem a data da compra original em todas as parcelas
     const sameDate = g.length > 1 && g.every((t) => t.date.slice(0, 10) === g[0].date.slice(0, 10));
     for (const t of g) {
       if (out.has(t.id)) continue;
       const base = dueMonthFor(txDate(t.date), c);
-      out.set(t.id, sameDate ? addMonths(base, t.installmentNumber! - 1) : base);
+      let k = sameDate ? addMonths(base, t.installmentNumber! - 1) : base;
+      if (lastClosed && k === lastClosed && !isFuture(t)) k = addMonths(lastClosed, 1);
+      out.set(t.id, k);
     }
   }
   return { out, groups };

@@ -452,6 +452,15 @@ button.tx-row:active { background: var(--surface-2); }
 .gstatus.warn { color: var(--warn); background: var(--warn-bg); }
 .gstatus.bad { color: var(--neg); background: var(--neg-bg); }
 .goal-num { display: flex; align-items: baseline; gap: 10px; margin: 14px 0 8px; flex-wrap: wrap; }
+.goal-num-btn { width: 100%; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.goal-see { margin-left: auto; font-size: 13px; font-weight: 600; color: var(--mark); }
+.goal-txs { margin: 4px 0 12px; padding: 4px 12px; border-radius: 14px; background: var(--surface-2, rgba(127,127,127,.08)); max-height: 340px; overflow-y: auto; }
+.goal-txs > p { margin: 8px 0; }
+.goal-tx { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line, rgba(127,127,127,.15)); }
+.goal-tx:last-child { border-bottom: 0; }
+.goal-tx > div { display: flex; flex-direction: column; min-width: 0; }
+.goal-tx > div b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.goal-tx > b { flex-shrink: 0; white-space: nowrap; }
 .goal-money { font-size: 30px; }
 .gbar { position: relative; height: 12px; border-radius: 6px; background: var(--surface-3); }
 .gbar-fill { height: 100%; border-radius: 6px; background: var(--accent); }
@@ -498,3 +507,11 @@ button.tx-row:active { background: var(--surface-2); }
 }
 .place.on { border: 2px solid var(--accent); background: var(--surface); padding: 11px 5px; }
 .place-ic { font-size: 18px; font-weight: 800; height: 22px; display: grid; place-items: center; color: var(--accent); }
+
+.cash-sum { margin: 8px 0 6px; }
+.cash-sum > div { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; font-size: 14px; }
+.cash-sum > div b { flex-shrink: 0; white-space: nowrap; }
+.cash-sum .pos { color: var(--pos, #2f9e6b); }
+.cash-sum .cash-tot { border-top: 1px solid var(--line); margin-top: 2px; padding-top: 8px; font-weight: 700; }
+.cash-sum .cash-pend span { color: var(--text-2); }
+.cash-sum small { font-size: 12px; }

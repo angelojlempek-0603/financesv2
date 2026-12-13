@@ -1,7 +1,7 @@
 import type { FinanceData, Transaction } from "./types";
 import type { Settings } from "./settings";
 import { catPt, isFuture, isInternal, monthKey } from "./analytics";
-import { addMonths, descKey, detectRecurring, keyOf } from "./forecast";
+import { addMonths, cashForecast, descKey, detectRecurring, keyOf } from "./forecast";
 
 export type GoalType = "gasto_total" | "categoria" | "cartao" | "sobrar";
 
@@ -51,6 +51,21 @@ export interface GoalResult {
   big?: BigModel;
   /** faixa prevista no gráfico (só no método de compras grandes) */
   band?: { day: number; range: [number, number] | null }[];
+  /** os gastos que entraram na conta da meta neste mês (mais recentes primeiro) */
+  txs: Transaction[];
+  /** meta "sobrar" pelo caixa: o que entrou e saiu das contas, e o que ainda vai entrar/sair */
+  cash?: CashSummary;
+}
+
+export interface CashSummary {
+  received: number; // entrou nas contas
+  bankSpent: number; // saiu das contas (boletos, pix, débitos, saques)
+  cardPaid: number; // faturas de cartão pagas no mês
+  pendingIn: number; // ainda vai entrar
+  pendingOut: number; // ainda vai sair (faturas, contas fixas…)
+  pending: { label: string; value: number; kind: string; sub?: string }[];
+  now: number; // received − bankSpent − cardPaid
+  end: number; // now + pendingIn − pendingOut
 }
 
 const daysIn = (k: string) => {
@@ -150,7 +165,100 @@ function incomeOf(data: FinanceData, month: string) {
     .reduce((x, t) => x + t.amount, 0);
 }
 
-export function computeGoal(g: Goal, data: FinanceData, month: string, method: GoalMethod = "ritmo"): GoalResult {
+/** Pagamentos de fatura no mês: os créditos de pagamento que entram nos cartões. */
+function cardPayments(data: FinanceData, month: string) {
+  const cards = new Map(data.accounts.filter((a) => a.type === "CREDIT").map((a) => [a.id, a.name]));
+  return data.transactions.filter(
+    (t) => cards.has(t.accountId) && t.amount > 0 && !isFuture(t) && monthKey(t.date) === month &&
+      (isInternal(t) || /pagamento|pagto|payment/i.test(`${t.description} ${t.category}`)) && !/estorno|reembolso|cashback/i.test(t.description),
+  );
+}
+
+/** Saídas de verdade das contas (sem transferências entre as suas contas). */
+function bankSpends(data: FinanceData, month: string) {
+  const banks = new Set(data.accounts.filter((a) => a.type === "BANK").map((a) => a.id));
+  return data.transactions.filter((t) => banks.has(t.accountId) && t.amount < 0 && !isInternal(t) && !isFuture(t) && monthKey(t.date) === month);
+}
+
+function cashOf(data: FinanceData, month: string) {
+  const received = incomeOf(data, month);
+  const spends = bankSpends(data, month);
+  const pays = cardPayments(data, month);
+  const bankSpent = spends.reduce((x, t) => x - t.amount, 0);
+  const cardPaid = pays.reduce((x, t) => x + t.amount, 0);
+  return { received, bankSpent, cardPaid, spends, pays, now: received - bankSpent - cardPaid };
+}
+
+/**
+ * Meta "sobrar" pelo caixa: tudo que entra nas contas no mês menos tudo que sai delas
+ * (boletos, pix, débitos e as faturas de cartão pagas no mês, que são as compras do mês anterior).
+ * No mês atual soma o que ainda vai entrar e sair, com as mesmas contas da Previsão.
+ */
+function computeSave(g: Goal, data: FinanceData, month: string, s: Settings): GoalResult {
+  const today = new Date();
+  const isCurrent = month === keyOf(today);
+  const n = daysIn(month);
+  const dayNow = isCurrent ? today.getDate() : n;
+  const daysLeft = isCurrent ? n - today.getDate() + 1 : 0;
+  const c = cashOf(data, month);
+  const cardName = Object.fromEntries(data.accounts.map((a) => [a.id, a.name]));
+
+  let pending: CashSummary["pending"] = [];
+  if (isCurrent) {
+    const row = cashForecast(data, s).rows[0];
+    pending = row.detail.filter((d) => d.kind !== "paga").map((d) => ({ label: d.label, value: d.value, kind: d.kind, sub: d.sub }));
+  }
+  const pendingIn = pending.filter((d) => d.kind === "entrada").reduce((x, d) => x + d.value, 0);
+  const pendingOut = pending.filter((d) => d.kind !== "entrada").reduce((x, d) => x + d.value, 0);
+  const end = c.now + pendingIn - pendingOut;
+  const value = isCurrent ? end : c.now;
+  const room = value - g.target;
+
+  // saldo do mês dia a dia
+  const byDay = new Array(n + 1).fill(0);
+  const banks = new Set(data.accounts.filter((a) => a.type === "BANK").map((a) => a.id));
+  for (const t of data.transactions)
+    if (banks.has(t.accountId) && t.amount > 0 && !isInternal(t) && !isFuture(t) && monthKey(t.date) === month) byDay[Math.min(n, dayOf(t.date))] += t.amount;
+  for (const t of c.spends) byDay[Math.min(n, dayOf(t.date))] += t.amount;
+  for (const t of c.pays) byDay[Math.min(n, dayOf(t.date))] -= t.amount;
+  for (let d = 1; d <= n; d++) byDay[d] += byDay[d - 1];
+
+  const history = [1, 2, 3, 4, 5, 6]
+    .map((i) => addMonths(month, -i))
+    .map((m) => ({ month: m, value: cashOf(data, m).now }))
+    .filter((h) => data.transactions.some((t) => monthKey(t.date) === h.month))
+    .map((h) => ({ ...h, hit: h.value >= g.target }))
+    .reverse();
+
+  const status: GoalStatus = !isCurrent
+    ? value >= g.target ? "atingida" : "abaixo"
+    : end < g.target ? (end < 0 ? "abaixo" : "atencao") : "ok";
+
+  // o que entrou na conta da meta: saídas da conta + faturas pagas (como saída)
+  const txs: Transaction[] = [
+    ...c.spends,
+    ...c.pays.map((t) => ({ ...t, amount: -t.amount, description: `Fatura ${cardName[t.accountId] || "cartão"} paga`, category: "Credit card payment" })),
+  ].sort((a, b) => b.date.localeCompare(a.date) || a.amount - b.amount);
+
+  return {
+    goal: g, title: goalTitle(g, data), value, expectedNow: g.target, projected: end, status, room, isCurrent, daysLeft,
+    perDay: daysLeft > 0 ? Math.max(0, room) / daysLeft : 0,
+    series: Array.from({ length: n }, (_, i) => ({ day: i + 1, real: i + 1 <= dayNow ? byDay[i + 1] : null, ideal: g.target })),
+    history, method: "ritmo", txs,
+    cash: { received: c.received, bankSpent: c.bankSpent, cardPaid: c.cardPaid, pendingIn, pendingOut, pending, now: c.now, end },
+  };
+}
+
+export function computeGoal(g: Goal, data: FinanceData, month: string, method: GoalMethod = "ritmo", s?: Settings): GoalResult {
+  if (g.type === "sobrar" && s) return computeSave(g, data, month, s);
+  const r = computeGoalBase(g, data, month, method);
+  const txs = spendTxs(g, data)
+    .filter((t) => monthKey(t.date) === month)
+    .sort((a, b) => b.date.localeCompare(a.date) || a.amount - b.amount);
+  return { ...r, txs };
+}
+
+function computeGoalBase(g: Goal, data: FinanceData, month: string, method: GoalMethod): Omit<GoalResult, "txs"> {
   const today = new Date();
   const curKey = keyOf(today);
   const isCurrent = month === curKey;
