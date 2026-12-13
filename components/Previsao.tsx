@@ -268,7 +268,7 @@ function BillRow({ accountId, b, setSettings }: { accountId: string; b: CardBill
         <b>Vence {fmtD(b.dueDate)} <span className={`badge ${b.status === "fechada" ? "ok" : b.status === "futura" ? "muted" : ""}`}>{b.status}</span></b>
         <span className="muted xsmall">
           {b.overridden ? "valor informado por você" : (
-            <>já lançado {brl(b.known, true)}{b.installments > 0 && ` (parcelas ${brl(b.installments, true)})`}{b.estimated > 0 && ` + estimativa de novas compras até ${b.closeDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}: ${brl(b.estimated, true)}`}</>
+            <>a pagar {brl(b.known, true)}{b.installments > 0 && ` (parcelas ${brl(b.installments, true)})`}{b.paidEarly > 0 && ` · já pago antecipado ${brl(b.paidEarly, true)}`}{b.estimated > 0 && ` + estimativa de novas compras até ${b.closeDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}: ${brl(b.estimated, true)}`}</>
           )}
         </span>
         {edit && (

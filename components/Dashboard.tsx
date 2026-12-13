@@ -6,11 +6,13 @@ import {
 } from "recharts";
 import type { FinanceData, Transaction } from "@/lib/types";
 import {
-  INV_TYPE, accountMap, balanceHistory, brl, cashflow, catPt, futureInstallments, isFuture, isInternal, lastMonths,
+  INV_TYPE, accountMap, balanceHistory, brl, cashflow, catPt, isFuture, isInternal, lastMonths,
   monthKey, monthLabel, pct, spendByCategory, topMerchants,
 } from "@/lib/analytics";
 import Previsao from "./Previsao";
-import { IAuto, ICalendar, ICard, IForecast, IGear, IHome, IInvest, ILock, ILogout, IMoon, IPie, IRefresh, ISun, Logo } from "./icons";
+import { IAuto, ICalendar, ICard, IForecast, IGear, IGoal, IHome, IInvest, ILock, ILogout, IMoon, IPie, IRefresh, ISun, Logo } from "./icons";
+import Metas from "./Metas";
+import { BenefitEntrySheet } from "./Beneficio";
 import { useTheme, type ThemeMode } from "@/lib/theme";
 import Config, { leftFromUntil } from "./Config";
 import Calendario from "./Calendario";
@@ -21,13 +23,13 @@ import { buildView } from "@/lib/view";
 import { buildInsights } from "@/lib/insights";
 import { Money, Spark, setChartTheme, C, ChartTip, HBars, Skeleton, Stat, TxRow, axisProps, yFmt } from "./ui";
 
-type Tab = "resumo" | "gastos" | "cartoes" | "previsao" | "invest" | "extrato" | "config";
-const TABS: { id: Exclude<Tab, "config">; label: string; Icon: (p: { size?: number }) => React.ReactElement }[] = [
+type Tab = "resumo" | "gastos" | "cartoes" | "previsao" | "metas" | "invest" | "extrato" | "config";
+const TABS: { id: Exclude<Tab, "config" | "invest">; label: string; Icon: (p: { size?: number }) => React.ReactElement }[] = [
   { id: "resumo", label: "Resumo", Icon: IHome },
   { id: "gastos", label: "Gastos", Icon: IPie },
   { id: "cartoes", label: "Cartões", Icon: ICard },
   { id: "previsao", label: "Previsão", Icon: IForecast },
-  { id: "invest", label: "Carteira", Icon: IInvest },
+  { id: "metas", label: "Metas", Icon: IGoal },
   { id: "extrato", label: "Extrato", Icon: ICalendar },
 ];
 
@@ -47,11 +49,12 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
   const themeLabel = { auto: "Tema automático", light: "Tema claro", dark: "Tema escuro" }[theme.mode];
   const [editTx, setEditTx] = useState<Transaction | null>(null);
   const [checking, setChecking] = useState(false);
+  const [benefitOpen, setBenefitOpen] = useState(false);
 
   // contas ocultas ficam fora de todas as análises
   const view = useMemo<FinanceData | null>(
     () => (data ? buildView(data, settings) : data),
-    [data, settings.hiddenAccounts, settings.notes, settings.catOverride, settings.rules], // eslint-disable-line
+    [data, settings.hiddenAccounts, settings.notes, settings.catOverride, settings.rules, settings.bills, settings.myNames, settings.benefitCards, settings.benefitTx], // eslint-disable-line
   );
   // cada aba entra no histórico (#aba): o gesto de voltar do celular volta para a aba anterior, não para o login
   const go = (t: Tab) => {
@@ -183,15 +186,18 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
               </ul>
             </details>
           )}
-          {view && tab === "resumo" && <Resumo data={view} settings={settings} onSync={sync} goPrev={() => go("previsao")} />}
-          {view && tab === "gastos" && <Gastos data={view} settings={settings} openExtrato={openExtrato} openConfig={() => go("config")} onEdit={setEditTx} />}
+          {view && tab === "resumo" && <Resumo data={view} settings={settings} onSync={sync} goPrev={() => go("previsao")} goInvest={() => go("invest")} goMetas={() => go("metas")} onBenefit={() => setBenefitOpen(true)} />}
+          {view && tab === "metas" && <Metas data={view} settings={settings} setSettings={setSettings} />}
+          {view && tab === "gastos" && <Gastos data={view} settings={settings} openExtrato={openExtrato} openConfig={() => go("metas")} onEdit={setEditTx} onBenefit={() => setBenefitOpen(true)} />}
           {view && tab === "cartoes" && <Cartoes data={view} settings={settings} openConfig={() => go("config")} />}
           {view && tab === "previsao" && <Previsao data={view} settings={settings} setSettings={setSettings} openConfig={() => go("config")} />}
           {view && tab === "invest" && <Invest data={view} />}
           {view && tab === "extrato" && <Extrato data={view} settings={settings} initial={extratoFilter} onEdit={setEditTx} />}
-          {tab === "config" && <Config data={data} settings={settings} setSettings={setSettings} syncStatus={syncStatus} onClose={() => go("resumo")} />}
+          {tab === "config" && <Config data={data} settings={settings} setSettings={setSettings} syncStatus={syncStatus} onClose={() => go("resumo")} onBenefit={() => setBenefitOpen(true)} goMetas={() => go("metas")} />}
         </main>
       )}
+
+      {benefitOpen && <BenefitEntrySheet settings={settings} setSettings={setSettings} onClose={() => setBenefitOpen(false)} categories={view ? [...new Set(view.transactions.filter((t) => t.amount < 0).map((t) => catPt(t.category)))] : []} />}
 
       {editTx && view && (
         <TxEditor
@@ -216,7 +222,9 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
 }
 
 // ---------------- RESUMO ----------------
-function Resumo({ data, settings, onSync, goPrev }: { data: FinanceData; settings: Settings; onSync: () => void; goPrev: () => void }) {
+function Resumo({ data, settings, onSync, goPrev, goInvest, goMetas, onBenefit }: {
+  data: FinanceData; settings: Settings; onSync: () => void; goPrev: () => void; goInvest: () => void; goMetas: () => void; onBenefit: () => void;
+}) {
   const ins = useMemo(() => buildInsights(data, settings), [data, settings]);
   const months = useMemo(() => lastMonths(12), []);
   const flow = useMemo(() => cashflow(data, months).map((r) => ({ ...r, tipLabel: monthLabel(r.month, true) })), [data, months]);
@@ -244,7 +252,10 @@ function Resumo({ data, settings, onSync, goPrev }: { data: FinanceData; setting
         <Spark values={bal.map((b) => b.saldo)} labels={[`saldo em contas · ${monthLabel(bal[0].month, true)}`, "hoje"]} />
         <div className="stats3">
           <Stat label="Em contas" value={brl(emConta, true)} />
-          <Stat label="Investido" value={brl(investido, true)} />
+          <button className="stat stat-btn" onClick={goInvest} aria-label="Ver carteira de investimentos">
+            <span className="muted small">Investido ›</span>
+            <b>{brl(investido, true)}</b>
+          </button>
           <Stat label="Faturas" value={brl(-dividaCartao, true)} tone="neg" />
         </div>
       </section>
@@ -371,7 +382,24 @@ function Resumo({ data, settings, onSync, goPrev }: { data: FinanceData; setting
               <b className="neg">{brl(-a.balance)}</b>
             </li>
           ))}
+          {data.accounts.filter((a) => a.type === "BENEFIT").map((a) => (
+            <li key={a.id}>
+              <div>
+                <b>{a.name}</b>
+                <span className="muted xsmall">
+                  {a.subtype === "dinheiro"
+                    ? "Dinheiro · lançado por você"
+                    : (() => {
+                        const c = settings.benefitCards.find((x) => x.id === a.id);
+                        return c?.monthly ? `Vale · ${brl(c.monthly)} todo dia ${c.creditDay || 1}` : "Vale · informe o valor mensal em ⚙";
+                      })()}
+                </span>
+              </div>
+              <b>{brl(a.balance)}</b>
+            </li>
+          ))}
         </ul>
+        {(settings.benefitCards || []).length > 0 && <button className="btn full" onClick={onBenefit}>＋ Lançar gasto (vale ou dinheiro)</button>}
       </section>
 
       <section className="card">
@@ -423,8 +451,9 @@ function periodMonths(id: string) {
   return all.slice(13 - Number(id));
 }
 
-function Gastos({ data: all, settings, openExtrato, openConfig, onEdit }: {
+function Gastos({ data: all, settings, openExtrato, openConfig, onEdit, onBenefit }: {
   data: FinanceData; settings: Settings; openExtrato: (f: { category?: string; months?: string[] }) => void; openConfig: () => void; onEdit: (t: Transaction) => void;
+  onBenefit: () => void;
 }) {
   const [period, setPeriod] = useState<string>("prev");
   const [acct, setAcct] = useState("all");
@@ -496,6 +525,9 @@ function Gastos({ data: all, settings, openExtrato, openConfig, onEdit }: {
 
   return (
     <>
+      <button className="fab" onClick={onBenefit} aria-label="Lançar gasto (vale ou dinheiro)" title="Lançar gasto">
+        <span aria-hidden="true">＋</span>
+      </button>
       <div className="chips">
         {PERIODS.map((p) => (
           <button key={p.id} className={`chip ${period === p.id ? "on" : ""}`} onClick={() => setPeriod(p.id)}>{p.label}</button>
@@ -510,7 +542,7 @@ function Gastos({ data: all, settings, openExtrato, openConfig, onEdit }: {
 
       {budgets.length > 0 ? (
         <section className="card">
-          <div className="row-between"><h2>Orçamento de {monthLabel(curKey)}</h2><button className="chip" onClick={openConfig}>editar</button></div>
+          <div className="row-between"><h2>Metas por categoria · {monthLabel(curKey)}</h2><button className="chip" onClick={openConfig}>ver metas</button></div>
           <p className="muted xsmall">A linha mostra onde você deveria estar hoje ({pct(dayFrac)} do mês).</p>
           <ul className="hbars">
             {budgets.sort((a, b) => (curSpend[b[0]] || 0) / b[1] - (curSpend[a[0]] || 0) / a[1]).map(([cat, lim]) => {
@@ -530,7 +562,7 @@ function Gastos({ data: all, settings, openExtrato, openConfig, onEdit }: {
           </ul>
         </section>
       ) : (
-        <button className="btn" onClick={openConfig}>＋ Definir orçamento por categoria</button>
+        <button className="btn" onClick={openConfig}>＋ Criar metas de gasto por categoria</button>
       )}
 
       <section className="card hero">
@@ -639,7 +671,15 @@ function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: 
   const cards = data.accounts.filter((a) => a.type === "CREDIT");
   const fc = useMemo(() => Object.fromEntries(cardForecast(data, settings, 4).map((f) => [f.account.id, f])), [data, settings]);
   const accs = accountMap(data.accounts);
-  const { purchases, projection } = useMemo(() => futureInstallments(data), [data]);
+  // parcelas que faltam, pelo vencimento das faturas (sem contar as já pagas ou antecipadas)
+  const { purchases, projection } = useMemo(() => {
+    const plans = cardForecast(data, settings, 13).flatMap((c) => c.plans).sort((a, b) => b.totalLeft - a.totalLeft);
+    const byDue: Record<string, number> = {};
+    for (const p of plans) for (const [k, v] of Object.entries(p.byDue)) byDue[k] = (byDue[k] || 0) + v;
+    const keys = Object.keys(byDue).sort();
+    const projection = keys.map((k) => ({ month: k, label: monthLabel(k, true), valor: byDue[k] }));
+    return { purchases: plans, projection };
+  }, [data, settings]);
 
   const billsChart = useMemo(() => {
     const byMonth: Record<string, Record<string, number>> = {};
@@ -693,6 +733,7 @@ function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: 
                     <p className="muted xsmall">
                       Fecha {bl.closeDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" })} · lançado {brl(bl.posted)}
                       {bl.installments > 0 && ` · parcelas a lançar ${brl(bl.installments)}`}
+                      {bl.paidEarly > 0 && ` · já pago antecipado ${brl(bl.paidEarly)}`}
                       {bl.estimated > 0 && ` · estimativa de novos gastos ${brl(bl.estimated)} (só na previsão)`}
                       {bl.overridden && " · valor informado por você na Previsão"}
                     </p>
@@ -741,7 +782,7 @@ function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: 
           <>
             <div className="stats3">
               <Stat label="Total a pagar" value={brl(purchases.reduce((s, p) => s + p.totalLeft, 0), true)} />
-              <Stat label="Próx. mês" value={brl(projection[0]?.valor || 0, true)} />
+              <Stat label={projection[0] ? `Fatura ${projection[0].label}` : "Próx. fatura"} value={brl(projection[0]?.valor || 0, true)} />
               <Stat label="Compras" value={String(purchases.length)} />
             </div>
             <div className="chart">
@@ -758,7 +799,7 @@ function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: 
             <ul className="list">
               {purchases.map((p, i) => (
                 <li key={i}>
-                  <div><b>{p.description}</b><span className="muted xsmall">{accs[p.accountId]?.name} · parcela {p.progress} · {brl(p.value)}/mês</span></div>
+                  <div><b>{p.description}</b><span className="muted xsmall">{accs[p.accountId]?.name} · pagas {p.paid}/{p.total} · faltam {p.remaining} de {brl(p.value)}</span></div>
                   <b>{brl(p.totalLeft)}</b>
                 </li>
               ))}
