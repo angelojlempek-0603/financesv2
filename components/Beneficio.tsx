@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { Settings } from "@/lib/settings";
 import { brl } from "@/lib/analytics";
 import { ICart, ICash, IMeal } from "./icons";
+import { ADJUST_CAT, adjustTo, benefitBalances } from "@/lib/benefit";
 
 type SetSettings = (fn: (s: Settings) => Settings) => void;
 const KIND_LABEL = { refeicao: "Refeição", alimentacao: "Alimentação", dinheiro: "Dinheiro", outro: "Outro" } as const;
@@ -12,50 +13,94 @@ const today = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
-/** Em ⚙: cria/remove cartões de benefício e mostra os últimos lançamentos. */
+const parseMoney = (v: string) => Number(String(v).replace(/\./g, "").replace(",", "."));
+const KIND_IC = (k: string) => (k === "dinheiro" ? <ICash /> : k === "alimentacao" ? <ICart /> : <IMeal />);
+
+/** Em ⚙: seus vales e o dinheiro, com saldo; criar, renomear, acertar saldo e remover. */
 export function BenefitManager({ settings, setSettings, onAdd }: { settings: Settings; setSettings: SetSettings; onAdd: () => void }) {
   const [name, setName] = useState("");
-  const [kind, setKind] = useState<"refeicao" | "alimentacao" | "dinheiro" | "outro">("refeicao");
+  const [kind, setKind] = useState<Kind>("refeicao");
+  const [startBal, setStartBal] = useState("");
+  const [editing, setEditing] = useState<string | null>(null);
   const cards = settings.benefitCards || [];
-  const txs = (settings.benefitTx || []).slice().sort((a, b) => b.date.localeCompare(a.date));
+  const bal = benefitBalances(settings);
+  const txs = (settings.benefitTx || []).slice().sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
   const add = () => {
     if (!name.trim()) return;
-    setSettings((s) => ({ ...s, benefitCards: [...(s.benefitCards || []), { id: `ben-${Date.now()}`, name: name.trim(), kind }] }));
+    const id = `ben-${Date.now()}`;
+    const v = parseMoney(startBal);
+    setSettings((s) => {
+      const next = { ...s, benefitCards: [...(s.benefitCards || []), { id, name: name.trim(), kind }] };
+      return v > 0 ? adjustTo(next, id, v) : next;
+    });
     setName("");
+    setStartBal("");
   };
   return (
     <section className="card">
       <h2>Vale e dinheiro</h2>
       <p className="muted xsmall">
-        Alelo, VR, Ticket e dinheiro recebido por fora não chegam pela Pluggy. Lance os gastos pelo botão ＋ na aba Gastos: entram em Gastos, Metas e no
-        Calendário, mas não no saldo das contas nem na previsão de caixa. O valor que cai todo mês no vale fica em "Renda e benefícios".
+        Alelo, VR, Ticket e dinheiro não chegam pela Pluggy. Informe o saldo de hoje e lance os gastos pelo ＋ da aba Gastos: o saldo vai descendo sozinho.
+        O crédito que cai todo mês fica em "Renda e benefícios".
       </p>
-      <ul className="list">
-        {cards.map((c) => {
-          const bal = (settings.benefitTx || []).filter((t) => t.cardId === c.id).reduce((x, t) => x + t.amount, 0);
-          return (
-            <li key={c.id}>
-              <div><b>{c.name}</b><span className="muted xsmall">{KIND_LABEL[c.kind]} · saldo pelos lançamentos {brl(bal)}</span></div>
-              <button className="link" onClick={() => {
-                if (!confirm(`Remover ${c.name} e todos os lançamentos dele?`)) return;
-                setSettings((s) => ({ ...s, benefitCards: s.benefitCards.filter((x) => x.id !== c.id), benefitTx: s.benefitTx.filter((t) => t.cardId !== c.id) }));
-              }}>remover</button>
-            </li>
-          );
-        })}
-      </ul>
-      <div className="form">
+      <div className="ben-list">
+        {cards.map((c) => (
+          <div key={c.id} className="ben-card">
+            <div className="ben-head">
+              <span className="place-ic" aria-hidden="true">{KIND_IC(c.kind)}</span>
+              <div className="ben-name">
+                <b>{c.name}</b>
+                <span className="muted xsmall">{KIND_LABEL[c.kind]}</span>
+              </div>
+              <div className="ben-bal">
+                <span className="muted xsmall">saldo</span>
+                <b className={bal[c.id] < 0 ? "neg" : ""}>{brl(bal[c.id] ?? 0)}</b>
+              </div>
+            </div>
+            {editing === c.id ? (
+              <BenefitEdit
+                card={c}
+                balance={bal[c.id] ?? 0}
+                onCancel={() => setEditing(null)}
+                onSave={(nm, k, newBal) => {
+                  setSettings((s) => {
+                    let next = { ...s, benefitCards: s.benefitCards.map((x) => (x.id === c.id ? { ...x, name: nm, kind: k } : x)) };
+                    if (newBal !== null) next = adjustTo(next, c.id, newBal);
+                    return next;
+                  });
+                  setEditing(null);
+                }}
+                onRemove={() => {
+                  if (!confirm(`Remover ${c.name} e todos os lançamentos dele?`)) return;
+                  setSettings((s) => ({ ...s, benefitCards: s.benefitCards.filter((x) => x.id !== c.id), benefitTx: s.benefitTx.filter((t) => t.cardId !== c.id) }));
+                  setEditing(null);
+                }}
+              />
+            ) : (
+              <div className="ben-actions">
+                <button className="link" onClick={() => setEditing(c.id)}>acertar saldo ou editar</button>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="form ben-new">
+        <b className="small">Novo vale ou dinheiro</b>
         <div className="grid2">
           <input placeholder="Nome (ex.: Alelo Refeição)" value={name} onChange={(e) => setName(e.target.value)} />
-          <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
+          <select value={kind} onChange={(e) => setKind(e.target.value as Kind)}>
             <option value="refeicao">Refeição</option>
             <option value="alimentacao">Alimentação</option>
             <option value="dinheiro">Dinheiro</option>
             <option value="outro">Outro</option>
           </select>
         </div>
-        <button className="btn" onClick={add} disabled={!name.trim()}>＋ Adicionar cartão</button>
-        {cards.length > 0 && <button className="btn primary" onClick={onAdd}>＋ Lançar gasto ou recarga</button>}
+        <label className="field small">Saldo de hoje (R$)
+          <input type="text" inputMode="decimal" placeholder="0,00" value={startBal} onChange={(e) => setStartBal(e.target.value)} />
+        </label>
+        <button className="btn" onClick={add} disabled={!name.trim()}>＋ Adicionar</button>
+        {cards.length > 0 && <button className="btn primary" onClick={onAdd}>＋ Lançar gasto</button>}
       </div>
       {txs.length > 0 && (
         <details className="note">
@@ -65,7 +110,7 @@ export function BenefitManager({ settings, setSettings, onAdd }: { settings: Set
               <li key={t.id}>
                 <div>
                   <b>{t.description}</b>
-                  <span className="muted xsmall">{t.date.split("-").reverse().join("/")} · {cards.find((c) => c.id === t.cardId)?.name}</span>
+                  <span className="muted xsmall">{t.date.split("-").reverse().join("/")} · {cards.find((c) => c.id === t.cardId)?.name}{t.category === ADJUST_CAT ? " · acerto de saldo" : ""}</span>
                 </div>
                 <div className="right">
                   <b className={t.amount > 0 ? "pos" : ""}>{t.amount > 0 ? "+" : ""}{brl(t.amount)}</b>
@@ -77,6 +122,39 @@ export function BenefitManager({ settings, setSettings, onAdd }: { settings: Set
         </details>
       )}
     </section>
+  );
+}
+
+function BenefitEdit({ card, balance, onSave, onCancel, onRemove }: {
+  card: Settings["benefitCards"][number]; balance: number;
+  onSave: (name: string, kind: Kind, newBalance: number | null) => void; onCancel: () => void; onRemove: () => void;
+}) {
+  const [nm, setNm] = useState(card.name);
+  const [k, setK] = useState<Kind>(card.kind);
+  const [b, setB] = useState(balance.toFixed(2).replace(".", ","));
+  const parsed = parseMoney(b);
+  const changed = Number.isFinite(parsed) && Math.abs(parsed - balance) >= 0.005;
+  return (
+    <div className="ben-edit form">
+      <label className="field small">Saldo de hoje no app do cartão (R$)
+        <input className="big-input" type="text" inputMode="decimal" value={b} onChange={(e) => setB(e.target.value)} autoFocus />
+      </label>
+      {changed && <p className="muted xsmall">Vai registrar um acerto de {brl(parsed - balance)}. Acerto não conta como gasto nem como renda.</p>}
+      <div className="grid2">
+        <input value={nm} onChange={(e) => setNm(e.target.value)} aria-label="Nome" />
+        <select value={k} onChange={(e) => setK(e.target.value as Kind)} aria-label="Tipo">
+          <option value="refeicao">Refeição</option>
+          <option value="alimentacao">Alimentação</option>
+          <option value="dinheiro">Dinheiro</option>
+          <option value="outro">Outro</option>
+        </select>
+      </div>
+      <div className="grid2">
+        <button className="btn" onClick={onCancel}>Cancelar</button>
+        <button className="btn primary" disabled={!nm.trim() || !Number.isFinite(parsed)} onClick={() => onSave(nm.trim(), k, changed ? parsed : null)}>Salvar</button>
+      </div>
+      <button className="link danger" onClick={onRemove}>remover {card.name}</button>
+    </div>
   );
 }
 
@@ -97,8 +175,8 @@ const DEFAULT_PLACES: { name: string; kind: Kind }[] = [
 ];
 
 /** Folha do botão ＋ da aba Gastos: lança um gasto (ou recarga) no vale ou em dinheiro. */
-export function BenefitEntrySheet({ settings, setSettings, onClose, categories = [] }: {
-  settings: Settings; setSettings: SetSettings; onClose: () => void; categories?: string[];
+export function BenefitEntrySheet({ settings, setSettings, onClose, categories = [], initialPlace }: {
+  settings: Settings; setSettings: SetSettings; onClose: () => void; categories?: string[]; initialPlace?: string;
 }) {
   const cards = settings.benefitCards || [];
   const places = [
@@ -110,7 +188,8 @@ export function BenefitEntrySheet({ settings, setSettings, onClose, categories =
     const rank = (x: { kind: Kind }) => ({ alimentacao: 0, refeicao: 1, dinheiro: 2, outro: 3 })[x.kind];
     return rank(a) - rank(b);
   });
-  const [placeKey, setPlaceKey] = useState(places[0].key);
+  const bal = benefitBalances(settings);
+  const [placeKey, setPlaceKey] = useState(initialPlace && places.some((p) => p.key === initialPlace) ? initialPlace : places[0].key);
   const place = places.find((p) => p.key === placeKey) || places[0];
   const [kind, setKind] = useState<"gasto" | "recarga">("gasto");
   const [value, setValue] = useState("");
@@ -164,7 +243,7 @@ export function BenefitEntrySheet({ settings, setSettings, onClose, categories =
             {places.map((p) => (
               <button key={p.key} type="button" className={`place ${placeKey === p.key ? "on" : ""}`} onClick={() => pick(p.key)}>
                 <span className="place-ic" aria-hidden="true">{p.kind === "dinheiro" ? <ICash /> : p.kind === "alimentacao" ? <ICart /> : <IMeal />}</span>
-                {p.name}
+                <span className="place-txt">{p.name}{p.id && <small>{brl(bal[p.id] ?? 0)}</small>}</span>
               </button>
             ))}
           </div>
@@ -180,6 +259,12 @@ export function BenefitEntrySheet({ settings, setSettings, onClose, categories =
         <label className="field">Valor (R$)
           <input className="big-input" type="number" inputMode="decimal" step="0.01" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0,00" autoFocus />
         </label>
+        {place.id && (
+          <p className="muted small ben-after">
+            Saldo em {place.name}: <b>{brl(bal[place.id] ?? 0)}</b>
+            {num > 0 && <> → depois: <b className={(bal[place.id] ?? 0) + (kind === "recarga" ? num : -num) < 0 ? "neg" : ""}>{brl((bal[place.id] ?? 0) + (kind === "recarga" ? num : -num))}</b></>}
+          </p>
+        )}
 
         {kind === "gasto" && (
           <div className="field">

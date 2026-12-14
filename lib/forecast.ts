@@ -43,18 +43,42 @@ const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.len
  */
 function learnCycle(a: Account, data?: FinanceData) {
   if (!data) return {};
-  const bills = data.bills.filter((b) => b.accountId === a.id);
-  const lastPurchase: number[] = [];
+  const bills = data.bills.filter((b) => b.accountId === a.id).sort((x, y) => x.dueDate.localeCompare(y.dueDate));
   const dueDays: number[] = [];
-  for (const b of bills) {
+  const offsets: number[] = []; // dias entre o fechamento e o vencimento
+  const exact: number[] = []; // quando deu para ver a abertura da fatura seguinte
+  const day = (iso: string) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 864e5;
+  const dates = (id: string, all: boolean) =>
+    data.transactions
+      .filter((t) => t.billId === id && t.amount < 0 && (all || !(t.installmentNumber && t.installmentNumber > 1)))
+      .map((t) => t.date.slice(0, 10))
+      .sort();
+  for (let i = 0; i < bills.length; i++) {
+    const b = bills[i];
     dueDays.push(dayOfIso(b.dueDate));
-    const ds = data.transactions.filter((t) => t.billId === b.id && t.amount < 0 && !(t.installmentNumber && t.installmentNumber > 1)).map((t) => t.date.slice(0, 10));
-    if (ds.length >= 3) lastPurchase.push(dayOfIso(ds.sort()[ds.length - 1]));
+    const ds = dates(b.id, false);
+    if (ds.length < 3) continue;
+    const last = day(ds[ds.length - 1]);
+    let close = last;
+    let isExact = false;
+    // a primeira compra da fatura seguinte mostra quando ela abriu (fechamento = véspera),
+    // o que corrige faturas em que ninguém comprou nos últimos dias do ciclo
+    const next = bills[i + 1] ? dates(bills[i + 1].id, true) : [];
+    if (next.length) {
+      const first = day(next[0]);
+      if (first > last && first - last <= 6) { close = first - 1; isExact = true; }
+    }
+    const off = day(b.dueDate.slice(0, 10)) - close;
+    if (off > 0 && off < 20) (isExact ? exact : offsets).push(off);
   }
-  return {
-    closeDay: lastPurchase.length >= 2 ? median(lastPurchase) : undefined,
-    dueDay: dueDays.length >= 2 ? median(dueDays) : undefined,
-  };
+  const dueDay = dueDays.length >= 2 ? median(dueDays) : undefined;
+  let closeDay: number | undefined;
+  const use = exact.length >= 2 ? exact : [...exact, ...offsets];
+  if (dueDay && use.length >= 2) {
+    closeDay = dueDay - Math.round(median(use));
+    if (closeDay < 1) closeDay += 30;
+  }
+  return { closeDay, dueDay };
 }
 
 export function cardCycle(a: Account, s: Settings, data?: FinanceData): Cycle {
@@ -82,6 +106,17 @@ export const dueDateFor = (dueKey: string, c: Cycle) => dayIn(dueKey, c.dueDay);
 
 const stripInst = (s: string) => s.replace(/\s*(PARC(ELA)?\s*)?\d{1,2}\s*\/\s*\d{1,2}\s*$/i, "").trim();
 
+/**
+ * Identifica a compra parcelada: pela data da compra que o banco informa (as parcelas podem vir
+ * com centavos de diferença, ex.: 426,38 e 426,36); sem ela, pela descrição e valor arredondado.
+ */
+export function installmentKey(t: Transaction) {
+  const name = stripInst(t.description).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10);
+  return t.purchaseDate
+    ? `${t.accountId}|${t.purchaseDate}|${t.totalInstallments}|${name}`
+    : `${t.accountId}|${name}|${t.totalInstallments}|${Math.round(Math.abs(t.amount))}`;
+}
+
 /** Atribui cada transação de cartão a uma fatura (mês de vencimento). */
 function assignCardTx(txs: Transaction[], c: Cycle, billDue: Map<string, string>) {
   const out = new Map<string, string>(); // txId -> dueKey
@@ -90,7 +125,7 @@ function assignCardTx(txs: Transaction[], c: Cycle, billDue: Map<string, string>
     // a Pluggy já diz a fatura: usa o vencimento dela
     const official = t.billId ? billDue.get(t.billId) : undefined;
     if (t.totalInstallments && t.totalInstallments > 1 && t.installmentNumber) {
-      const k = `${stripInst(t.description)}|${t.totalInstallments}|${Math.round(Math.abs(t.amount))}`;
+      const k = installmentKey(t);
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k)!.push(t);
       if (official) out.set(t.id, official);
@@ -98,13 +133,25 @@ function assignCardTx(txs: Transaction[], c: Cycle, billDue: Map<string, string>
       out.set(t.id, official ?? dueMonthFor(txDate(t.date), c));
     }
   }
+  // A Pluggy marca com billId as compras das faturas já fechadas. Uma compra sem billId que o
+  // ciclo jogaria na última fatura fechada na verdade ficou para a fatura seguinte
+  // (ex.: compras no próprio dia do fechamento).
+  const billed = new Set(txs.filter((t) => t.billId && billDue.has(t.billId)).map((t) => billDue.get(t.billId!)!));
+  const lastClosed = [...billed].sort().pop();
+  if (lastClosed)
+    for (const t of txs) {
+      if (t.billId || isFuture(t)) continue;
+      if (out.get(t.id) === lastClosed) out.set(t.id, addMonths(lastClosed, 1));
+    }
   for (const g of groups.values()) {
     // alguns bancos repetem a data da compra original em todas as parcelas
     const sameDate = g.length > 1 && g.every((t) => t.date.slice(0, 10) === g[0].date.slice(0, 10));
     for (const t of g) {
       if (out.has(t.id)) continue;
       const base = dueMonthFor(txDate(t.date), c);
-      out.set(t.id, sameDate ? addMonths(base, t.installmentNumber! - 1) : base);
+      let k = sameDate ? addMonths(base, t.installmentNumber! - 1) : base;
+      if (lastClosed && k === lastClosed && !isFuture(t)) k = addMonths(lastClosed, 1);
+      out.set(t.id, k);
     }
   }
   return { out, groups };
@@ -117,11 +164,24 @@ export interface CardBill {
   posted: number; // já lançado
   installments: number; // parcelas previstas ainda não lançadas
   estimated: number; // estimativa de gastos que ainda vão entrar
-  known: number; // o que o banco já mostra: lançado + parcelas
+  paidEarly: number; // pagamentos antecipados desta fatura (já saíram da conta)
+  known: number; // o que ainda falta pagar: lançado + parcelas − antecipado
   total: number; // valor usado na previsão
   overridden: boolean; // valor informado por você
   status: "fechada" | "aberta" | "futura";
   txs: Transaction[];
+}
+
+/** Uma compra parcelada com parcelas ainda por cair. */
+export interface InstallmentPlan {
+  description: string;
+  accountId: string;
+  value: number; // valor da parcela
+  total: number; // total de parcelas
+  paid: number; // última parcela já lançada (até hoje)
+  remaining: number;
+  totalLeft: number;
+  byDue: Record<string, number>; // mês de vencimento (AAAA-MM) -> valor
 }
 
 export interface CardForecast {
@@ -129,7 +189,8 @@ export interface CardForecast {
   cycle: Cycle;
   avgVariable: number;
   detectedAvg: number;
-  bills: CardBill[]; // da fatura aberta/fechada a vencer em diante
+  bills: CardBill[];
+  plans: InstallmentPlan[]; // da fatura aberta/fechada a vencer em diante
 }
 
 export function cardForecast(data: FinanceData, s: Settings, months = 6): CardForecast[] {
@@ -141,6 +202,21 @@ export function cardForecast(data: FinanceData, s: Settings, months = 6): CardFo
       const txs = data.transactions.filter((t) => t.accountId === a.id && !isInternal(t));
       const billDue = new Map(data.bills.filter((b) => b.accountId === a.id).map((b) => [b.id, b.dueDate.slice(0, 7)]));
       const { out, groups } = assignCardTx(txs, cycle, billDue);
+
+      // pagamentos antecipados: créditos de pagamento feitos depois do vencimento da fatura
+      // anterior (o pagamento da fatura fechada acontece até o vencimento e não conta aqui)
+      const paidEarly = new Map<string, number>();
+      const allTx = data.transactions.filter((t) => t.accountId === a.id && t.amount > 0 && isInternal(t) && !isFuture(t));
+      for (const t of allTx) {
+        const d = txDate(t.date);
+        const k = dueMonthFor(d, cycle);
+        const prevDue = dueDateFor(addMonths(k, -1), cycle);
+        const early = /ANTECIPAD/i.test(t.description) || d.getTime() > prevDue.getTime() + 2 * 864e5;
+        if (!early) continue;
+        const prevOfficial = data.bills.find((b) => b.accountId === a.id && b.dueDate.slice(0, 7) === addMonths(k, -1));
+        if (prevOfficial && Math.abs(prevOfficial.totalAmount - t.amount) < 1 && !/ANTECIPAD/i.test(t.description)) continue;
+        paidEarly.set(k, (paidEarly.get(k) || 0) + t.amount);
+      }
 
       // primeira fatura ainda não vencida
       let first = dueMonthFor(today, cycle);
@@ -167,15 +243,49 @@ export function cardForecast(data: FinanceData, s: Settings, months = 6): CardFo
       // lançamentos (com data futura), não projeta nada: elas já estão nas faturas.
       const futureInst = new Map<string, number>();
       const bankSendsFuture = txs.some((t) => isFuture(t) && t.totalInstallments && t.totalInstallments > 1);
-      if (!bankSendsFuture)
-        for (const g of groups.values()) {
-          const last = g.reduce((a, b) => (b.installmentNumber! > a.installmentNumber! ? b : a));
-          const lastDue = out.get(last.id)!;
-          for (let i = 1; i <= last.totalInstallments! - last.installmentNumber!; i++) {
-            const k = addMonths(lastDue, i);
-            futureInst.set(k, (futureInst.get(k) || 0) + Math.abs(last.amount));
-          }
+      const plans: InstallmentPlan[] = [];
+      for (const g of groups.values()) {
+        const last = g.reduce((a, b) => (b.installmentNumber! > a.installmentNumber! ? b : a));
+        const N = last.totalInstallments!;
+        // "pagas" = parcelas em faturas que já venceram; as da fatura aberta/a vencer ainda contam como "a pagar"
+        const paidTx = g.filter((t) => out.get(t.id)! < first);
+        const paidN = paidTx.length ? Math.max(...paidTx.map((t) => t.installmentNumber!)) : 0;
+        const unpaidPosted = g.filter((t) => !isFuture(t) && out.get(t.id)! >= first);
+        const value = Math.abs(last.amount);
+        const plan: InstallmentPlan = {
+          description: stripInst(last.description), accountId: a.id, value, total: N, paid: paidN, remaining: 0, totalLeft: 0, byDue: {},
+        };
+        for (const t of unpaidPosted) {
+          const k = out.get(t.id)!;
+          plan.byDue[k] = (plan.byDue[k] || 0) + Math.abs(t.amount);
+          plan.remaining++;
+          plan.totalLeft += Math.abs(t.amount);
         }
+        if (bankSendsFuture) {
+          // o banco já manda as parcelas futuras: são elas que faltam
+          for (const t of g.filter((t) => isFuture(t))) {
+            const k = out.get(t.id)!;
+            plan.byDue[k] = (plan.byDue[k] || 0) + Math.abs(t.amount);
+            plan.remaining++;
+            plan.totalLeft += Math.abs(t.amount);
+          }
+        } else {
+          // sem parcelas futuras do banco: projeta a partir da última, se ela for recente
+          // (se a última parcela é antiga e não veio outra, a compra foi quitada ou antecipada)
+          const lastDate = txDate(last.date).getTime();
+          const stale = Date.now() - lastDate > 45 * 864e5;
+          const left = stale ? 0 : N - last.installmentNumber!;
+          const lastDue = out.get(last.id)!;
+          for (let i = 1; i <= left; i++) {
+            const k = addMonths(lastDue, i);
+            futureInst.set(k, (futureInst.get(k) || 0) + value);
+            plan.byDue[k] = (plan.byDue[k] || 0) + value;
+          }
+          plan.remaining += left;
+          plan.totalLeft += left * value;
+        }
+        if (plan.remaining > 0) plans.push(plan);
+      }
 
       const bills: CardBill[] = [];
       for (let i = 0; i < months; i++) {
@@ -201,14 +311,15 @@ export function cardForecast(data: FinanceData, s: Settings, months = 6): CardFo
           estimated = avgVariable;
         }
         if (s.includeCardEstimate === false || s.forecastMode !== "completa") estimated = 0;
-        const known = Math.max(0, posted) + installments;
+        const early = status === "fechada" ? 0 : Math.min(paidEarly.get(dueKey) || 0, Math.max(0, posted) + installments);
+        const known = Math.max(0, posted) + installments - early;
         const ov = s.billOverride?.[`${a.id}|${dueKey}`];
         bills.push({
-          dueKey, dueDate: dueDateFor(dueKey, cycle), closeDate, posted: Math.max(0, posted), installments, estimated, known,
+          dueKey, dueDate: dueDateFor(dueKey, cycle), closeDate, posted: Math.max(0, posted), installments, paidEarly: early, estimated, known,
           total: ov ?? known + estimated, overridden: ov !== undefined, status, txs: list.sort((x, y) => y.date.localeCompare(x.date)),
         });
       }
-      return { account: a, cycle, avgVariable, detectedAvg: detected, bills };
+      return { account: a, cycle, avgVariable, detectedAvg: detected, bills, plans };
     });
 }
 

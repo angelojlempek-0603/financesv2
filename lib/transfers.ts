@@ -29,7 +29,8 @@ export function markTransfers(txs: Transaction[], accounts: Account[], ownNames:
   // 2) pares de mesmo valor entre contas suas
   const credits = new Map<number, Transaction[]>();
   for (const t of txs)
-    if (t.amount > 0 && editable(t)) {
+    // vale e dinheiro lançados à mão não fazem par com as contas do banco
+    if (t.amount > 0 && editable(t) && type.get(t.accountId) !== "BENEFIT") {
       const k = Math.round(t.amount * 100);
       if (!credits.has(k)) credits.set(k, []);
       credits.get(k)!.push(t);

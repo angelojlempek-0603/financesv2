@@ -36,6 +36,17 @@ export interface Settings {
   /** "compromissos": só o que já está marcado (faturas lançadas/parcelas + contas cadastradas); "completa": soma estimativas */
   forecastMode: "compromissos" | "completa";
   myNames?: string; // seu nome como aparece no PIX (separe por vírgula)
+  /** metas de gasto total, por cartão e de quanto sobrar (as de categoria ficam em `budgets`) */
+  goals: { id: string; type: "gasto_total" | "cartao" | "sobrar"; target: number; accountId?: string }[];
+  /** cartões de benefício que a Pluggy não lê (Alelo, VR, Ticket...): lançados à mão */
+  benefitCards: {
+    id: string; name: string; kind: "refeicao" | "alimentacao" | "dinheiro" | "outro";
+    /** crédito automático todo mês (só vale/benefício) */
+    monthly?: number; creditDay?: number; since?: string; // since = AAAA-MM do primeiro crédito
+  }[];
+  benefitTx: { id: string; cardId: string; date: string; description: string; amount: number; category?: string }[];
+  /** como as metas projetam o fim do mês: pelo ritmo típico do mês ou rotina + compras grandes */
+  goalMethod: "ritmo" | "grandes";
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -52,6 +63,10 @@ export const DEFAULT_SETTINGS: Settings = {
   billOverride: {},
   includeCardEstimate: true,
   forecastMode: "compromissos",
+  goals: [],
+  benefitCards: [],
+  benefitTx: [],
+  goalMethod: "grandes",
 };
 
 const KEY = "pf_settings_v1";

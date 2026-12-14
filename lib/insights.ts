@@ -70,7 +70,7 @@ export function buildInsights(data: FinanceData, s: Settings) {
   const catCur = Object.fromEntries(spendByCategory(data, new Set([cur])).map((c) => [c.category, c.total]));
   for (const [c, lim] of Object.entries(s.budgets)) {
     const used = catCur[c] || 0;
-    if (used > lim) out.push({ level: "bad", title: `Orçamento de ${c} estourado`, text: `${brl(used)} de ${brl(lim)} em ${monthLabel(cur)}.` });
+    if (used > lim) out.push({ level: "bad", title: `Meta de ${c} estourada`, text: `${brl(used)} de ${brl(lim)} em ${monthLabel(cur)}.` });
     else if (used > lim * Math.min(1, frac * 1.15) && used > lim * 0.5)
       out.push({ level: "warn", title: `${c} perto do limite`, text: `${brl(used)} de ${brl(lim)} e o mês ainda está em ${pct(frac)}.` });
   }

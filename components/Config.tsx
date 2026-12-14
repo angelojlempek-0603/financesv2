@@ -6,6 +6,7 @@ import type { FinanceData } from "@/lib/types";
 import { DEFAULT_SETTINGS, type ManualBill, type Settings, type SyncStatus } from "@/lib/settings";
 import { addMonths, cardCycle, cardForecast, cashForecast, detectRecurring, keyOf, monthsBetween } from "@/lib/forecast";
 import { buildView } from "@/lib/view";
+import { BenefitManager } from "./Beneficio";
 import { catPt, internalWhy, monthKey } from "@/lib/analytics";
 import { brl, lastMonths, spendByCategory } from "@/lib/analytics";
 
@@ -15,8 +16,9 @@ export const untilFromLeft = (v: string) => (v && Number(v) > 0 ? addMonths(keyO
 const mLabel = (k: string) => k.split("-").reverse().join("/");
 const numOrUndef = (v: string) => (v === "" ? undefined : Math.min(31, Math.max(1, Number(v))));
 
-export default function Config({ data, settings, setSettings, syncStatus, onClose }: {
+export default function Config({ data, settings, setSettings, syncStatus, onClose, onBenefit, goMetas }: {
   data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void; syncStatus: SyncStatus; onClose: () => void;
+  onBenefit: () => void; goMetas: () => void;
 }) {
   const cards = data.accounts.filter((a) => a.type === "CREDIT");
   const cats = useMemo(() => spendByCategory(data, new Set(lastMonths(4).slice(0, 3))), [data]);
@@ -142,6 +144,8 @@ export default function Config({ data, settings, setSettings, syncStatus, onClos
         <input className="inp" placeholder="Seu nome no PIX" value={settings.myNames ?? ""} onChange={(e) => setSettings((s) => ({ ...s, myNames: e.target.value }))} />
       </section>
 
+      <BenefitManager settings={settings} setSettings={setSettings} onAdd={onBenefit} />
+
       <ForecastAdjust data={data} settings={settings} setSettings={setSettings} />
 
       {(settings.rules || []).length > 0 && (
@@ -160,15 +164,46 @@ export default function Config({ data, settings, setSettings, syncStatus, onClos
       )}
 
       <section className="card">
-        <h2>Renda mensal esperada</h2>
-        <p className="muted xsmall">Opcional. Se vazio, a previsão usa as entradas recorrentes detectadas (salário etc.).</p>
-        <input className="inp" type="number" inputMode="decimal" placeholder="Ex.: 14500" value={settings.incomeOverride ?? ""}
-          onChange={(e) => setSettings((s) => ({ ...s, incomeOverride: e.target.value ? Number(e.target.value) : undefined }))} />
+        <h2>Renda e benefícios</h2>
+        <label className="field">Salário / renda mensal esperada (opcional)
+          <input type="number" inputMode="decimal" placeholder="Se vazio, usa a média das entradas" value={settings.incomeOverride ?? ""}
+            onChange={(e) => setSettings((s) => ({ ...s, incomeOverride: e.target.value ? Number(e.target.value) : undefined }))} />
+        </label>
+        <p className="muted xsmall" style={{ marginTop: 14 }}>
+          Quanto cai por mês em cada vale. O app credita sozinho no dia informado, todo mês, e o saldo do vale fica certo sem você lançar a recarga.
+        </p>
+        {([["alimentacao", "Alelo Alimentação"], ["refeicao", "Alelo Refeição"]] as const).map(([kind, defName]) => {
+          const card = settings.benefitCards.find((c) => c.kind === kind);
+          const setMonthly = (field: "monthly" | "creditDay", raw: string) =>
+            setSettings((s) => {
+              const v = raw === "" ? undefined : Number(raw);
+              const cur = s.benefitCards.find((c) => c.kind === kind);
+              const since = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}`;
+              if (!cur) {
+                if (v === undefined) return s;
+                return { ...s, benefitCards: [...s.benefitCards, { id: `ben-${Date.now()}`, name: defName, kind, creditDay: 1, since, [field]: v }] };
+              }
+              return {
+                ...s,
+                benefitCards: s.benefitCards.map((c) => (c.id === cur.id ? { ...c, [field]: v, since: c.since || since, creditDay: c.creditDay || 1 } : c)),
+              };
+            });
+          return (
+            <div key={kind} className="grid2" style={{ marginTop: 8 }}>
+              <label className="field">{card?.name || defName} (R$/mês)
+                <input type="number" inputMode="decimal" placeholder="não tenho" value={card?.monthly ?? ""} onChange={(e) => setMonthly("monthly", e.target.value)} />
+              </label>
+              <label className="field">Dia do crédito
+                <input type="number" min={1} max={31} placeholder="1" value={card?.creditDay ?? ""} onChange={(e) => setMonthly("creditDay", e.target.value)} disabled={!card?.monthly} />
+              </label>
+            </div>
+          );
+        })}
       </section>
 
       <section className="card">
-        <h2>Orçamento mensal por categoria</h2>
-        <p className="muted xsmall">Aparece na aba Gastos com o quanto já foi usado no mês. Ao lado, a média dos últimos 3 meses.</p>
+        <div className="row-between"><h2>Limites por categoria</h2><button className="chip" onClick={goMetas}>abrir Metas</button></div>
+        <p className="muted xsmall">Os mesmos limites que aparecem em Metas e em Gastos. Ao lado, a média dos últimos 3 meses.</p>
         <ul className="list">
           {cats.slice(0, 20).map((c) => (
             <li key={c.category}>
