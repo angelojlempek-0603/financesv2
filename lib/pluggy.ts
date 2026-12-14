@@ -225,7 +225,6 @@ export async function loadFinanceData(force = false, includeRaw = false): Promis
               raw: includeRaw ? rawSubset(t, ownDocs, ownNames) : undefined,
               counterpart: other?.name || undefined,
               billId: meta.billId || undefined,
-              purchaseDate: typeof meta.purchaseDate === "string" ? meta.purchaseDate.slice(0, 10) : undefined,
               category: t.category || "Sem categoria",
               merchant: t.merchant?.businessName || t.merchant?.name,
               installmentNumber: optNum(meta.installmentNumber),

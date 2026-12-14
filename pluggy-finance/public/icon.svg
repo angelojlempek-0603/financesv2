@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#f6dde2"/>
+  <circle cx="256" cy="276" r="196" fill="#f0c6cf"/>
+  <!-- moeda espiando -->
+  <g transform="rotate(14 318 168)">
+    <circle cx="318" cy="168" r="66" fill="#e9a93f"/>
+    <circle cx="318" cy="168" r="50" fill="#f6c766"/>
+    <path d="M318 192c-20-14-30-24-30-36 0-9 7-16 15-16 7 0 12 4 15 9 3-5 8-9 15-9 8 0 15 7 15 16 0 12-10 22-30 36z" fill="#e2933a"/>
+  </g>
+  <!-- brilho -->
+  <path d="M410 120l7 17 17 7-17 7-7 17-7-17-17-7 17-7z" fill="#ffffff"/>
+  <path d="M120 170l5 11 11 5-11 5-5 11-5-11-11-5 11-5z" fill="#ffffff" opacity=".85"/>
+  <!-- carteira -->
+  <rect x="112" y="204" width="288" height="206" rx="70" fill="#8a2a47"/>
+  <path d="M112 262c0-32 26-58 58-58h172c32 0 58 26 58 58v6c-40 26-92 40-144 40s-104-14-144-40z" fill="#5a1a2b"/>
+  <circle cx="256" cy="306" r="17" fill="#edb7bf"/>
+  <circle cx="256" cy="306" r="7" fill="#c97b8b"/>
+  <!-- rostinho -->
+  <ellipse cx="206" cy="348" rx="13" ry="16" fill="#2b1218"/>
+  <ellipse cx="306" cy="348" rx="13" ry="16" fill="#2b1218"/>
+  <circle cx="210" cy="342" r="4.5" fill="#fff"/>
+  <circle cx="310" cy="342" r="4.5" fill="#fff"/>
+  <path d="M238 370c10 12 26 12 36 0" stroke="#2b1218" stroke-width="8" fill="none" stroke-linecap="round"/>
+  <ellipse cx="170" cy="372" rx="20" ry="12" fill="#f08aa3" opacity=".9"/>
+  <ellipse cx="342" cy="372" rx="20" ry="12" fill="#f08aa3" opacity=".9"/>
+</svg>

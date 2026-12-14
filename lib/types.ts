@@ -1,5 +1,4 @@
-/** BENEFIT = cartão de benefício lançado à mão (não entra no saldo nem na previsão de caixa) */
-export type AccountType = "BANK" | "CREDIT" | "BENEFIT";
+export type AccountType = "BANK" | "CREDIT";
 
 export interface Account {
   id: string;
@@ -25,8 +24,6 @@ export interface Transaction {
   merchant?: string;
   installmentNumber?: number;
   totalInstallments?: number;
-  /** data da compra original (parcelados), AAAA-MM-DD */
-  purchaseDate?: string;
   note?: string; // observação sua
   /** movimentação entre contas suas (não é gasto nem renda) */
   internal?: boolean;
