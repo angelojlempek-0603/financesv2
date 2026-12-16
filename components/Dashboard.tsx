@@ -141,7 +141,7 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
             {data && (
               <p className="sync">
                 <i className={data.demo ? "dot demo" : "dot"} />
-                {data.demo ? "Dados de demonstração" : `Atualizado ${new Date(data.fetchedAt).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}`}
+                {data.demo ? "Dados de demonstração" : `Bancos: ${bankDate(data)}`}
               </p>
             )}
           </div>
@@ -150,7 +150,13 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
           <button className="icon-btn" onClick={() => theme.setMode(nextTheme[theme.mode])} aria-label={themeLabel} title={themeLabel}>
             {theme.mode === "auto" ? <IAuto size={20} /> : theme.mode === "light" ? <ISun size={20} /> : <IMoon size={20} />}
           </button>
-          <button className={`icon-btn ${loading ? "spin" : ""}`} onClick={() => load(true)} disabled={loading} aria-label="Recarregar dados" title="Recarregar dados">
+          <button className={`icon-btn ${loading ? "spin" : ""}`} onClick={async () => {
+              await load(true);
+              if (data?.items.some((i) => i.meuPluggy)) {
+                setToast("Recarregado. Se faltar algo recente, toque em \"Atualizar no Meu Pluggy\" (Resumo → Conexões) e depois em ↻ de novo.");
+                setTimeout(() => setToast(null), 7000);
+              }
+            }} disabled={loading} aria-label="Recarregar dados" title="Recarregar dados">
             <IRefresh size={20} />
           </button>
           <button className={`icon-btn ${tab === "config" ? "on" : ""}`} onClick={() => go("config")} aria-label="Configurações" title="Configurações">
@@ -422,10 +428,13 @@ function Resumo({ data, settings, onSync, goPrev, goInvest, goMetas, onBenefit }
           ))}
         </ul>
         {data.items.some((i) => i.meuPluggy) && (
-          <p className="muted xsmall note">
-            Suas conexões vêm do Meu Pluggy, que busca os dados nos bancos sozinho a cada 24 horas. Não dá para forçar antes disso.
-            O botão ↻ no topo só traz para o app o que a Pluggy já tem.
-          </p>
+          <>
+            <p className="muted xsmall note">
+              O Meu Pluggy busca nos bancos sozinho mais ou menos 1 vez por dia, e o app não consegue pedir isso por ele.
+              Para trazer agora: abra o Meu Pluggy, toque em Update em cada banco, espere ficar "Updated" e volte aqui no ↻.
+            </p>
+            <a className="btn full" href="https://passport.pluggy.ai/connections" target="_blank" rel="noopener noreferrer">Atualizar no Meu Pluggy ↗</a>
+          </>
         )}
         {data.items.some((i) => !i.meuPluggy) && (
           <button className="btn full" onClick={onSync}>Sincronizar com os bancos agora</button>
@@ -1004,3 +1013,10 @@ function Extrato({ data, settings, initial, onEdit }: {
   );
 }
 
+
+/** Data mais antiga em que a Pluggy buscou dados nos bancos (o banco mais desatualizado). */
+function bankDate(d: FinanceData) {
+  const ds = d.items.map((i) => i.lastUpdatedAt).filter(Boolean).map((x) => new Date(x!).getTime());
+  const t = ds.length ? Math.min(...ds) : new Date(d.fetchedAt).getTime();
+  return new Date(t).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+}
