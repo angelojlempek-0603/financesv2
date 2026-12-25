@@ -280,6 +280,8 @@ select.inp { background: var(--surface); }
 .fblock .list { margin-top: 4px; }
 .fblock .list li { padding: 7px 0; font-size: 13.5px; }
 .ftable { display: grid; grid-template-columns: 0.8fr 1fr 1fr 1fr 1fr; gap: 0; margin-top: 14px; text-align: right; font-size: 12.5px; }
+.ftable.six { grid-template-columns: 0.72fr 1fr 1fr 1fr 1fr 1.05fr; font-size: 12px; }
+.ftable.six > * { padding-left: 1px; padding-right: 1px; }
 .ftable > * { padding: 7px 4px; border-top: 1px solid var(--line); }
 .ftable > b { color: var(--text-3); font-weight: 650; border-top: none; }
 .ftable .ft-m { text-align: left; text-transform: capitalize; color: var(--text-2); font-weight: 650; }

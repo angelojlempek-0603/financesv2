@@ -1,18 +1,18 @@
 "use client";
 
+import { splitMonths, type Part, type Split } from "@/lib/split";
 import { OddIncome } from "./Cenarios";
 import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { FinanceData } from "@/lib/types";
 import type { Settings } from "@/lib/settings";
-import { cashForecast, cleanName, outdatedBills, type CardBill, type ForecastRow } from "@/lib/forecast";
+import { cashForecast, cleanName, outdatedBills, type CardBill } from "@/lib/forecast";
 import { brl, catPt, monthLabel } from "@/lib/analytics";
 import { EMPTY_PLAN, planForecast, type Plan } from "@/lib/plan";
 import { CarCard, EventsCard, HomeCard, MonthlyCard, ReceivableCard, VacationCard } from "./Extras";
 import { C, ChartTip, Money, Stat, axisProps, yFmt } from "./ui";
 
 const fmtD = (d: Date) => d.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
-const KIND: Record<string, string> = { entrada: "Entrada", fixa: "Conta fixa", cartao: "Fatura", manual: "Conta cadastrada", variavel: "Estimativa", paga: "Já paga" };
 
 export default function Previsao({ data, settings, setSettings, openConfig, goCenarios }: {
   data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void; openConfig: () => void; goCenarios: () => void;
@@ -24,6 +24,8 @@ export default function Previsao({ data, settings, setSettings, openConfig, goCe
     [data, settings, view],
   );
   const rows = f.rows.map((r) => ({ ...r, label: monthLabel(r.month), tipLabel: monthLabel(r.month, true) }));
+  const split = useMemo(() => splitMonths(data, settings, f.rows, f.cards, view === "plano"), [data, settings, f, view]);
+  const goalNames = [...new Set(split.flatMap((x) => x.parts.metas.map((g) => g.label)))];
   const last = rows[rows.length - 1];
   const negMonth = rows.find((r) => r.saldoFinal < 0);
   const deficit = rows.slice(1).filter((r) => r.resultado < 0);
@@ -150,44 +152,45 @@ export default function Previsao({ data, settings, setSettings, openConfig, goCe
 
       <section className="card">
         <h2>Para onde vão as saídas previstas</h2>
-        <p className="muted xsmall">Cartões separados das contas fixas (as que você cadastrou e as detectadas) e dos outros gastos.</p>
+        <p className="muted xsmall">{view === "marcados" ? "Aqui entra só o que já está lançado ou cadastrado, sem estimar o dia a dia. Por isso Metas fica zerada."
+          : goalNames.length
+          ? `Metas é o dia a dia em ${goalNames.join(", ")}${view === "plano" ? ", já no limite que você definiu" : ", pela sua média"}. Esse gasto também cai no cartão, então não entra de novo em Cartões.`
+          : "Cadastre limites em Metas para separar o dia a dia do resto do cartão."}</p>
         <div className="chart">
           <ResponsiveContainer width="100%" height={210}>
-            <BarChart data={rows.map((r) => ({ ...r, fixasTot: r.fixas + r.manuais }))} barCategoryGap="22%">
+            <BarChart data={split} barCategoryGap="22%">
               <CartesianGrid vertical={false} stroke={C.grid} />
               <XAxis dataKey="label" {...axisProps} />
               <YAxis {...axisProps} tickFormatter={yFmt} width={34} />
               <Tooltip content={<ChartTip />} cursor={{ fill: C.cursor, stroke: "none" }} />
               <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12 }} />
+              <Bar animationDuration={500} stackId="s" dataKey="fixo" name="Custo fixo" fill={C.s2} stroke={C.ring} strokeWidth={2} />
+              <Bar animationDuration={500} stackId="s" dataKey="metas" name="Metas" fill={C.s3} stroke={C.ring} strokeWidth={2} />
               <Bar animationDuration={500} stackId="s" dataKey="cartoes" name="Cartões" fill={C.s1} stroke={C.ring} strokeWidth={2} />
-              <Bar animationDuration={500} stackId="s" dataKey="fixasTot" name="Contas fixas" fill={C.s2} stroke={C.ring} strokeWidth={2} />
-              <Bar animationDuration={500} stackId="s" dataKey="variaveis" name="Outros" fill={C.s3} stroke={C.ring} strokeWidth={2} radius={[4, 4, 0, 0]} />
+              <Bar animationDuration={500} stackId="s" dataKey="extras" name="Só no mês" fill={C.s4} stroke={C.ring} strokeWidth={2} radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
-        <div className="ftable xsmall">
-          <b className="ft-m">R$</b>
-          <b>Cartões</b>
-          <b>Fixas</b>
-          <b>Outros</b>
-          <b>Entra</b>
-          {rows.map((r) => (
-            <FRow key={r.month} r={r} />
-          ))}
+        <div className="ftable six xsmall">
+          <b className="ft-m">R$</b><b>Fixo</b><b>Metas</b><b>Cartões</b><b>Só no mês</b><b>Entra</b>
+          {split.map((r) => <FRow key={r.month} r={r} />)}
         </div>
+        <p className="muted xsmall note">Cartões: parcelas, Porto e outros cartões de fora, e compras sem meta, menos o que te devolvem. Só no mês: viagem, IPVA e outros gastos do plano.</p>
       </section>
 
       <section className="card">
         <h2>Mês a mês</h2>
         <p className="muted xsmall">Toque num mês para ver cada item.</p>
         {rows.map((r, idx) => {
-          const group = (kinds: string[]) => r.detail.filter((d) => kinds.includes(d.kind)).sort((a, b) => b.value - a.value);
-          const blocks: { title: string; kinds: string[]; sign: "+" | "−" | "✓" }[] = [
-            { title: "Entradas", kinds: ["entrada"], sign: "+" },
-            { title: "Faturas de cartão", kinds: ["cartao"], sign: "−" },
-            { title: "Contas fixas", kinds: ["manual", "fixa"], sign: "−" },
-            { title: "Outros gastos", kinds: ["variavel"], sign: "−" },
-            { title: "Já pagas este mês (não entram na conta)", kinds: ["paga"], sign: "✓" },
+          const p = split[idx].parts;
+          const paid = r.detail.filter((d) => d.kind === "paga");
+          const blocks: { title: string; items: Part[]; sign: "+" | "−" | "✓" }[] = [
+            { title: "Entradas", items: p.entra, sign: "+" },
+            { title: "Custo fixo", items: p.fixo, sign: "−" },
+            { title: "Metas", items: p.metas, sign: "−" },
+            { title: "Cartões", items: p.cartoes, sign: "−" },
+            { title: "Só neste mês", items: p.extras, sign: "−" },
+            { title: "Já pagas este mês (não entram na conta)", items: paid, sign: "✓" },
           ];
           return (
             <details key={r.month} className="fmonth">
@@ -197,8 +200,8 @@ export default function Previsao({ data, settings, setSettings, openConfig, goCe
                 <span className="muted xsmall fm-bal">saldo {brl(r.saldoFinal, true)}</span>
               </summary>
               {blocks.map((bl) => {
-                const items = group(bl.kinds);
-                if (!items.length) return null;
+                if (!bl.items.length) return null;
+                const items = [...bl.items].sort((a, b) => b.value - a.value);
                 const tot = items.reduce((x, d) => x + d.value, 0);
                 return (
                   <div key={bl.title} className={`fblock ${bl.sign === "✓" ? "fb-paid" : ""}`}>
@@ -206,7 +209,7 @@ export default function Previsao({ data, settings, setSettings, openConfig, goCe
                     <ul className="list">
                       {items.map((d, i) => (
                         <li key={i}>
-                          <div><span>{d.label}</span><span className="muted xsmall">{d.sub || KIND[d.kind]}</span></div>
+                          <div><span>{d.label}</span>{d.sub && <span className="muted xsmall">{d.sub}</span>}</div>
                           <span>{brl(d.value)}</span>
                         </li>
                       ))}
@@ -277,14 +280,12 @@ export default function Previsao({ data, settings, setSettings, openConfig, goCe
 const k = (v: number) =>
   Math.abs(v) >= 1000 ? `${(v / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} mil` : Math.round(v).toLocaleString("pt-BR");
 
-function FRow({ r }: { r: ForecastRow }) {
+function FRow({ r }: { r: Split }) {
   return (
     <>
-      <span className="ft-m">{monthLabel(r.month)}</span>
-      <span>{k(r.cartoes)}</span>
-      <span>{k(r.fixas + r.manuais)}</span>
-      <span>{k(r.variaveis)}</span>
-      <span className="pos">{k(r.entradas)}</span>
+      <span className="ft-m">{r.label}</span>
+      <span>{k(r.fixo)}</span><span>{k(r.metas)}</span><span>{k(r.cartoes)}</span><span>{k(r.extras)}</span>
+      <span className="pos">{k(r.entra)}</span>
     </>
   );
 }
