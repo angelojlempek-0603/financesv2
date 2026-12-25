@@ -1,0 +1,30 @@
+name: Atualizar app
+on:
+  push:
+    paths: ["*.zip"]
+permissions:
+  contents: write
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Trocar os arquivos pelos do zip
+        run: |
+          set -e
+          zip="$(ls -1 *.zip | tail -1)"
+          unzip -q "$zip" -d "$RUNNER_TEMP/novo"
+          pacote="$(find "$RUNNER_TEMP/novo" -name package.json | head -1)"
+          test -n "$pacote"
+          novo="$(dirname "$pacote")"
+          test -f "$novo/lib/plan.ts"
+          destino=.
+          if [ ! -f package.json ] && [ -f pluggy-finance/package.json ]; then destino=pluggy-finance; fi
+          git rm -rq -- . ':!.github'
+          mkdir -p "$destino"
+          cp -R "$novo/." "$destino/"
+          git config user.name "${{ github.actor }}"
+          git config user.email "${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
+          git add -A
+          git commit -m "Atualiza o app pelo zip"
+          git push
