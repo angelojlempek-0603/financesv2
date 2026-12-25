@@ -65,14 +65,23 @@ export interface Monthly {
   /** compra parcelada: não aumenta o limite do dia a dia */
   inst?: boolean;
 }
-/** Férias: adiantamento com 1/3 num mês e salário menor no seguinte. */
+/**
+ * Férias: o adiantamento traz o salário dos dias parados mais um terço. O plano conta o salário normal todo mês
+ * e só o terço como dinheiro a mais; o resto fica guardado para completar o salário seguinte, que vem menor.
+ */
 export interface Vacation {
   month: string; // mês em que o adiantamento cai
   days: number;
   sell?: number; // dias vendidos
   pay?: number; // valor que você informou para o adiantamento
-  less?: number; // quanto o salário seguinte vem menor
+  est?: number; // valor estimado, quando você não informou
+  less?: number; // de versões antigas
 }
+/** Do adiantamento, quanto é dinheiro a mais: o terço dos dias parados e os dias vendidos inteiros. */
+export const vacationExtra = (v: Vacation, pay: number) => Math.round(pay * (1 - (0.75 * v.days) / (v.days + (v.sell || 0))));
+/** Os períodos de férias do plano, do mais próximo ao mais distante. */
+export const vacationsOf = (p: { vacation?: Vacation; vacations?: Vacation[] }): Vacation[] =>
+  [...(p.vacations ?? (p.vacation ? [p.vacation] : []))].sort((a, b) => a.month.localeCompare(b.month));
 /** Casa nova: aluguel e o que muda a partir da mudança. */
 export interface NewHome {
   from?: string; // AAAA-MM do primeiro aluguel
@@ -116,7 +125,9 @@ export interface Plan {
   dismissed?: string[];
   car?: CarTaxes;
   home?: NewHome;
+  /** versões antigas guardavam um período só */
   vacation?: Vacation;
+  vacations?: Vacation[];
   /** limite de compras parceladas novas por mês (valor cheio); vazio = a sua média */
   newInst?: number;
   /** foto do plano para comparar com o que acontece de verdade */
@@ -199,7 +210,7 @@ export const salaryIn = (data: FinanceData, month: string) =>
 /** Já dá para ver no extrato que o item aconteceu? Evita contar duas vezes sem você precisar marcar. */
 export function settled(e: PlanEvent, month: string, data: FinanceData, salary?: number, all: PlanEvent[] = []) {
   if (e.kind === "entrada") {
-    const exact = (x: PlanEvent) => data.transactions.find((t) => isIncome(t) && incomeMonth(t) === month && Math.abs(t.amount - x.amount) <= x.amount * 0.05);
+    const exact = (x: PlanEvent) => (x.id.startsWith("vac-pay") && data.transactions.find((t) => t.vac === "extra" && incomeMonth(t) === month)) || data.transactions.find((t) => isIncome(t) && incomeMonth(t) === month && Math.abs(t.amount - x.amount) <= x.amount * 0.05);
     if (exact(e)) return true;
     if (!salary) return false;
     // extra que veio junto do salário: com dois extras no mês (bônus e férias), cada um precisa do seu dinheiro
@@ -214,7 +225,7 @@ export function settled(e: PlanEvent, month: string, data: FinanceData, salary?:
     }
     return false;
   }
-  if (e.id === "vac-less") return salaryIn(data, month) > 500; // o salário menor já caiu, o saldo já mostra
+  if (e.id.startsWith("vac-less")) return salaryIn(data, month) > 500; // o salário menor já caiu, o saldo já mostra
   if (!e.id.startsWith("car-")) return false;
   return Boolean(taxPaid(data, month, e.amount, e.id.startsWith("car-ipva") ? 0.3 : 0.15));
 }

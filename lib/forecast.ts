@@ -637,8 +637,11 @@ export function cashForecast(data: FinanceData, s: Settings, payers = payersOf(s
     // entradas
     if (s.incomeOverride && s.incomeOverride > 0) {
       // com salário reconhecido no extrato, só ele abate da renda esperada (Pix de outras pessoas não)
-      const sal = salaryIn(data, m);
-      const v = sal >= s.incomeOverride * 0.5 ? 0 : hasSalary ? s.incomeOverride - sal : Math.max(0, s.incomeOverride - receivedIn(m));
+      // férias: o terço não é salário do mês, e o que ficou guardado do adiantamento já é parte do salário seguinte
+      const part = (k: string) => data.transactions.filter((t) => t.vac === k && incomeMonth(t) === m).reduce((x, t) => x + t.amount, 0);
+      const [extra, held] = [part("extra"), part("held")];
+      const sal = salaryIn(data, m) - extra - held;
+      const v = sal >= (s.incomeOverride - held) * 0.5 ? 0 : Math.max(0, hasSalary ? s.incomeOverride - held - sal : s.incomeOverride - receivedIn(m) + extra);
       if (v > 0) detail.push({ label: "Renda esperada", value: v, kind: "entrada" });
     } else if (incomeRec.length) {
       for (const r of incomeRec) if (pending(r.day, r.paidThisMonth)) detail.push({ label: r.name, value: r.amount, kind: "entrada" });

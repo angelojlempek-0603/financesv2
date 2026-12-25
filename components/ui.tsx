@@ -97,6 +97,7 @@ export function TxRow({ t, accName, onClick, picked }: { t: Transaction; accName
         <span className="muted xsmall">
           {isInternal(t) && <span className="tag-int">↔ entre contas</span>}
           {isFuture(t) && <span className="tag-int">próxima fatura</span>}
+          {t.vac && <span className="tag-int">{t.vac === "extra" ? "1/3 das férias" : "guardado para o próximo salário"}</span>}
           {t.reimb && <span className="tag-int">{t.reimb === "ok" ? "↩ devolvido" : "↩ a receber"}</span>}
           {t.settles && <span className="tag-int">↩ quitou gasto marcado</span>}
           {catPt(t.category)}{t.originalCategory ? " ✎" : ""} · {accName}

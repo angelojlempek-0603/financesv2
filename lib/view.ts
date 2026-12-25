@@ -5,7 +5,7 @@ import { addMonths, cleanName, descKey, installmentKey, monthsBetween } from "./
 import { markTransfers } from "./transfers";
 import { applyMyCats } from "./cats";
 import { smartCategory } from "./categorize";
-import { LOAN_BACK_CAT, markLoanPayments, personKey, personOf } from "./debt";
+import { LOAN_BACK_CAT, markLoanPayments, personKey, personOf, vacationExtra, type Vacation } from "./debt";
 import { REFUND_CAT, isInternal, isSalary } from "./analytics";
 
 const BANKS: [RegExp, string][] = [
@@ -68,7 +68,7 @@ export function buildView(data: FinanceData, settings: Settings): FinanceData {
     });
   const names = [...(data.ownNames || []), ...(settings.myNames || "").split(",").map((n) => n.trim()).filter(Boolean)];
   const paid = settle(markLoanPayments(applyMyCats(markPaidBack(markRefunds(markTransfers(txs, accounts, names), data).map(tidyName), settings), settings), settings.plan?.debts || []), settings);
-  return { ...data, items, accounts, receivables: paid.receivables, transactions: shiftSalary(paid.txs), bills: data.bills.filter((b) => !hidden.has(b.accountId)) };
+  return { ...data, items, accounts, receivables: paid.receivables, transactions: holdVacation(shiftSalary(paid.txs), settings.plan?.vacations || []), bills: data.bills.filter((b) => !hidden.has(b.accountId)) };
 }
 
 /** Pix de quem você marcou como reembolso. O gasto adiantado já está no cartão; o que volta abate dele. */
@@ -155,6 +155,42 @@ function shiftSalary(txs: Transaction[]): Transaction[] {
     if (t.amount >= typical * 0.75 && d >= new Date(y, m, 0).getDate() - 2) moved.set(t.id, addMonths(t.date.slice(0, 7), 1));
   }
   return moved.size ? txs.map((t) => (moved.has(t.id) ? { ...t, incomeMonth: moved.get(t.id) } : t)) : txs;
+}
+
+/** Separa o adiantamento das férias: o terço é dinheiro a mais no mês, o resto completa o salário seguinte. */
+function holdVacation(txs: Transaction[], list: Vacation[]): Transaction[] {
+  const sal = txs.filter((t) => t.amount > 300 && isSalary(t) && !isInternal(t));
+  if (!list.length || sal.length < 3) return txs;
+  const typical = sal.map((t) => t.amount).sort((a, b) => a - b)[Math.floor(sal.length / 2)];
+  const lastDay = (m: string) => new Date(Number(m.slice(0, 4)), Number(m.slice(5)), 0).getDate();
+  const split = new Map<string, { extra: number; month: string }>();
+  const late = new Map<string, string>();
+  const full = (n: number) => Math.abs(n - typical) <= typical * 0.05;
+  for (const v of list) {
+    const pay = v.pay ?? v.est;
+    if (!pay) continue;
+    const prev = addMonths(v.month, -1);
+    // o dinheiro cai até dois dias antes das férias: para quem sai no começo do mês, ainda no mês anterior
+    const from = `${prev}-${String(lastDay(prev) - 5).padStart(2, "0")}`;
+    const hit = sal
+      .filter((t) => !split.has(t.id) && t.date.slice(0, 10) >= from && t.date.slice(0, 7) <= v.month && Math.abs(t.amount - pay) <= pay * 0.15 && (!full(t.amount) || full(pay)))
+      .sort((a, b) => Math.abs(a.amount - pay) - Math.abs(b.amount - pay))[0];
+    if (!hit) continue;
+    split.set(hit.id, { extra: vacationExtra(v, hit.amount), month: v.month });
+    // o salário menor que cai nos últimos dias do mês é o do mês seguinte (em novembro pode ser o 13º)
+    const small = v.month.endsWith("-11") ? undefined : sal.find((t) => t.id !== hit.id && !t.incomeMonth && t.date.slice(0, 7) === v.month && Number(t.date.slice(8, 10)) >= lastDay(v.month) - 2 && t.amount >= typical * 0.3);
+    if (small) late.set(small.id, addMonths(v.month, 1));
+  }
+  if (!split.size) return txs;
+  return txs.flatMap((t): Transaction[] => {
+    const s = split.get(t.id);
+    if (!s) return [late.has(t.id) ? { ...t, incomeMonth: late.get(t.id) } : t];
+    const month = s.month === t.date.slice(0, 7) ? undefined : s.month;
+    return [
+      { ...t, amount: s.extra, whole: t.amount, incomeMonth: month, vac: "extra" },
+      { ...t, id: `${t.id}#f`, amount: Math.round((t.amount - s.extra) * 100) / 100, whole: t.amount, incomeMonth: addMonths(s.month, 1), vac: "held" },
+    ];
+  });
 }
 
 /** "Pagamento efetuado|CLARO" aparece só como "CLARO" (feito no fim: as regras acima usam o texto original). */

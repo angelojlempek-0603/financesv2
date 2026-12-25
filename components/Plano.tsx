@@ -263,6 +263,7 @@ export default function Plano({ data, settings, setSettings }: { data: FinanceDa
             }
             return {
             ...s,
+            bills: s.bills.map((b) => { const x = r.bills.find((y) => y.name === b.name); return x ? { ...b, amount: x.amount ?? b.amount, until: x.until ?? b.until, kind: x.kind ?? b.kind } : b; }),
             myCats: [...(s.myCats || []), ...r.cats.filter((x) => !(s.myCats || []).some((y) => y.name === x.name)).map((x, i) => ({ ...x, id: `c${Date.now()}${i}` }))],
             catOverride: r.loanTx && data.transactions.some((t) => t.id === r.loanTx) ? { ...s.catOverride, [r.loanTx]: LOAN_CAT } : s.catOverride,
             plan: next,

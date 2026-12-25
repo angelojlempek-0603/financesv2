@@ -34,6 +34,8 @@ export interface Transaction {
   notSelf?: boolean;
   /** salário que caiu nos últimos dias do mês e é do mês seguinte (AAAA-MM) */
   incomeMonth?: string;
+  /** adiantamento de férias: "extra" é o terço, "held" é o que fica guardado para completar o salário seguinte */
+  vac?: "extra" | "held";
   /** crédito no cartão que devolve uma compra: abate dos gastos, não é renda */
   refund?: boolean;
   /** a categoria veio de outra parcela da mesma compra */

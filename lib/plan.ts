@@ -4,7 +4,7 @@ import { REFUND_CAT, brl, catPt, isIncome, isInternal, isSalary, isSpend, monthK
 import { addMonths, cardForecast, cashForecast, cleanName, descKey, keyOf, newInstallments, installmentKey, type ForecastRow } from "./forecast";
 import { staleBanks, staleText } from "./health";
 import { HOUSE, catOfEvent, eventLeft, planEvents, type MyCat } from "./cats";
-import { EMPTY_PLAN, carEvents, eventIn, activeIn, debtPayments, homeCosts, maybeLoanPayments, monthlyIn, payersOf, up, personOf, planSign, settled, payoffOf, type Payoff, type Plan, type Routine, type Vacation, type PlanEvent } from "./debt";
+import { EMPTY_PLAN, carEvents, eventIn, activeIn, debtPayments, homeCosts, maybeLoanPayments, monthlyIn, payersOf, up, personOf, planSign, settled, payoffOf, vacationExtra, type Payoff, type Plan, type Routine, type Vacation, type PlanEvent } from "./debt";
 
 export * from "./debt";
 
@@ -242,10 +242,10 @@ export function planBase(data: FinanceData, s: Settings, meetGoals: boolean): Pl
   const dim = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   const gotOther = data.transactions.filter((t) => isIncome(t) && !isSalary(t) && t.amount < 3000 && bankIds.has(t.accountId) && monthKey(t.date) === cur0 && !payers.has(personOf(t))).reduce((x, t) => x + t.amount, 0);
   const otherLeft = Math.max(0, other - gotOther) * Math.min(1, (dim - now.getDate()) / (dim - 20));
-  const early = data.transactions.filter((t) => isIncome(t) && t.incomeMonth && t.incomeMonth > cur0).reduce((x, t) => x + t.amount, 0);
+  const earlyIn = (m?: string) => data.transactions.filter((t) => isIncome(t) && t.incomeMonth && t.incomeMonth > cur0 && (!m || t.incomeMonth === m)).reduce((x, t) => x + t.amount, 0);
   return {
     start: fc.startBalance + invested,
-    early,
+    early: earlyIn(),
     other,
     cut,
     inst: full.instOverride!,
@@ -268,7 +268,7 @@ export function planBase(data: FinanceData, s: Settings, meetGoals: boolean): Pl
       const direct = plan.debts.some((d) => d.mode !== "grandes");
       return {
         month: r.month,
-        income: r.entradas + (i > 0 ? other : otherLeft) + steady("entrada", r.month) + (i === 1 ? early : 0),
+        income: r.entradas + (i > 0 ? other : otherLeft) + steady("entrada", r.month) + earlyIn(r.month),
         out: (locked && i > 0 ? r.saidas - r.fixas + locked.fixed : r.saidas) + homeDelta(r.month) + steady("gasto", r.month),
         repair: repairBy[r.month] || 0,
         // compras deste mês só pesam na fatura seguinte: a economia aparece um mês depois de começar
@@ -292,7 +292,10 @@ export function planForecast(data: FinanceData, s: Settings, months: number) {
   let saldo = base.start - base.early;
   const rows = fc.rows.map((r, i): ForecastRow => {
     const detail = [...r.detail];
-    if (i === 1 && base.early > 0) detail.push({ label: "Salário que já caiu", value: base.early, kind: "entrada", sub: "recebido antes da virada do mês" });
+    const early = data.transactions.filter((t) => i > 0 && isIncome(t) && t.incomeMonth === r.month);
+    const [held, paid] = [early.filter((t) => t.vac === "held"), early.filter((t) => t.vac !== "held")].map((l) => l.reduce((x, t) => x + t.amount, 0));
+    if (paid > 0) detail.push({ label: "Salário que já caiu", value: paid, kind: "entrada", sub: "recebido antes da virada do mês" });
+    if (held > 0) detail.push({ label: "Guardado do adiantamento das férias", value: held, kind: "entrada", sub: "completa o salário, que vem menor" });
     if (base.months[i].saved > 0.5) detail.push({ label: "Economia do plano", value: -base.months[i].saved, kind: "variavel", sub: "metas cumpridas e corte extra" });
     const flow = (l: ForecastRow["detail"]) => l.reduce((x, d) => x + (d.kind === "entrada" ? d.value : d.kind === "paga" ? 0 : -d.value), 0);
     const rest = sim[i].pot - saldo - flow(detail);
@@ -524,20 +527,20 @@ export function lastVacation(data: FinanceData) {
   }
   return null;
 }
-/** Quanto entra e quanto o salário seguinte cai: na proporção das suas últimas férias ou pela regra geral (salário dos dias + 1/3). */
+/** O adiantamento, na proporção das suas últimas férias ou pela regra geral (salário dos dias + 1/3), e quanto dele é dinheiro a mais. */
 export function vacationValues(v: Vacation, salary: number, last: ReturnType<typeof lastVacation>) {
   const day = salary / 30;
-  const pay = (last ? (last.pay / last.days) * v.days : day * v.days * (4 / 3)) + day * (v.sell || 0) * (4 / 3);
-  const less = last ? (last.less / last.days) * v.days : day * v.days;
-  return { pay: Math.round(v.pay ?? pay), less: Math.round(v.less ?? less) };
+  const pay = Math.round(v.pay ?? (last ? (last.pay / last.days) * v.days : day * v.days * (4 / 3)) + day * (v.sell || 0) * (4 / 3));
+  return { pay, extra: vacationExtra(v, pay) };
 }
-export function vacationEvents(v: Vacation | undefined, salary: number, last: ReturnType<typeof lastVacation>): PlanEvent[] {
-  if (!v?.month || !(v.days > 0)) return [];
-  const x = vacationValues(v, salary, last);
-  return [
-    { id: "vac-pay", name: `Férias, ${v.days} dias com 1/3`, amount: x.pay, month: v.month, kind: "entrada" },
-    { id: "vac-less", name: "Salário menor depois das férias", amount: x.less, month: addMonths(v.month, 1), kind: "gasto" },
-  ];
+const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+/** As férias podem ser divididas em até três períodos. Só o terço (e os dias vendidos) entra no plano como dinheiro a mais. */
+export function vacationEvents(list: Vacation[], salary: number, last: ReturnType<typeof lastVacation>): PlanEvent[] {
+  return list.filter((v) => v.month && v.days > 0).map((v, i): PlanEvent => ({
+    id: `vac-pay${i ? `-${i + 1}` : ""}`,
+    name: `${v.sell ? "1/3 e dias vendidos" : "1/3"} das férias de ${MONTHS[Number(v.month.slice(5)) - 1]}, ${v.days} dias`,
+    amount: vacationValues(v, salary, last).extra, month: v.month, kind: "entrada",
+  }));
 }
 
 /** Maior aluguel que cabe sem o dinheiro ficar abaixo da reserva no ano seguinte à mudança. */
@@ -727,8 +730,9 @@ export function nextDues(data: FinanceData, s: Settings, days = 45): Due[] {
     .sort((a, b) => a.date.localeCompare(b.date) || b.value - a.value);
 }
 
+export interface BillPatch { name: string; amount?: number; until?: string; kind?: "financiamento" }
 /** Lê um plano colado em texto (JSON), aproveitando só os campos conhecidos. */
-export function parsePlan(text: string): { plan: Partial<Plan>; /** economia total por mês: o que as suas metas não cobrem vira corte extra */ saveTotal?: number; loanTx?: string; cats: Omit<MyCat, "id">[] } | null {
+export function parsePlan(text: string): { plan: Partial<Plan>; /** economia total por mês: o que as suas metas não cobrem vira corte extra */ saveTotal?: number; loanTx?: string; cats: Omit<MyCat, "id">[]; /** ajustes nas contas a pagar que você já cadastrou */ bills: BillPatch[] } | null {
   try {
     const j = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
     const month = (v: unknown) => (typeof v === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(v) ? v : null);
@@ -749,15 +753,18 @@ export function parsePlan(text: string): { plan: Partial<Plan>; /** economia tot
     const monthly: Plan["monthly"] = (Array.isArray(j.monthly) ? j.monthly : [])
       .filter((x: any) => x?.name && num(x?.amount))
       .map((x: any, i: number) => ({ id: `m${Date.now()}${i}`, name: String(x.name).slice(0, 60), amount: x.amount, kind: x.kind === "gasto" ? "gasto" as const : "entrada" as const, from: month(x.from) || undefined, until: month(x.until) || undefined, day: num(x.day), who: x.who ? String(x.who) : undefined }));
-    const vacation: Plan["vacation"] = j.vacation && month(j.vacation.month) && num(j.vacation.days)
-      ? { month: j.vacation.month, days: j.vacation.days, pay: num(j.vacation.pay), less: num(j.vacation.less), sell: num(j.vacation.sell) } : undefined;
-    if (vacation?.pay !== undefined && vacation.less !== undefined) events.push(...vacationEvents(vacation, 0, null));
+    const vacations: Vacation[] = (Array.isArray(j.vacations) ? j.vacations : j.vacation ? [j.vacation] : [])
+      .filter((x: any) => month(x?.month) && num(x?.days))
+      .map((x: any) => ({ month: x.month, days: x.days, pay: num(x.pay), sell: num(x.sell) }))
+      .sort((x: Vacation, y: Vacation) => x.month.localeCompare(y.month));
+    if (vacations.every((x) => x.pay !== undefined)) events.push(...vacationEvents(vacations, 0, null));
     const home: Plan["home"] = j.home && month(j.home.from) ? { from: j.home.from, rent: num(j.home.rent), other: num(j.home.other), deposit: num(j.home.deposit), keepCondo: Boolean(j.home.keepCondo) || undefined } : undefined;
     return {
-      plan: { car, home, monthly, newInst: num(j.newInst), vacation, refunders: (Array.isArray(j.refunders) ? j.refunders : []).filter((x: any) => x?.who).map((x: any) => ({ who: String(x.who), name: String(x.name || x.who).slice(0, 60) })), otherIncome: num(j.otherIncome), events, debts, meetGoals: Boolean(j.meetGoals), extraCut: num(j.extraCut), reserveMin: num(j.reserveMin), fromSavings: Array.isArray(j.fromSavings) ? j.fromSavings.filter((x: unknown) => typeof x === "string") : [] },
+      plan: { car, home, monthly, newInst: num(j.newInst), vacations: vacations.length ? vacations : undefined, refunders: (Array.isArray(j.refunders) ? j.refunders : []).filter((x: any) => x?.who).map((x: any) => ({ who: String(x.who), name: String(x.name || x.who).slice(0, 60) })), otherIncome: num(j.otherIncome), events, debts, meetGoals: Boolean(j.meetGoals), extraCut: num(j.extraCut), reserveMin: num(j.reserveMin), fromSavings: Array.isArray(j.fromSavings) ? j.fromSavings.filter((x: unknown) => typeof x === "string") : [] },
       cats: (Array.isArray(j.cats) ? j.cats : []).filter((x: any) => x?.name).map((x: any) => ({ name: String(x.name).slice(0, 40), apart: Boolean(x.apart) || undefined, event: x.event ? String(x.event) : undefined, budget: num(x.budget) })),
       loanTx: typeof d?.tx === "string" ? d.tx : undefined,
       saveTotal: num(j.saveTotal),
+      bills: (Array.isArray(j.bills) ? j.bills : []).filter((x: any) => typeof x?.name === "string").map((x: any) => ({ name: x.name, amount: num(x.amount) || undefined, until: month(x.until) || undefined, kind: x.kind === "financiamento" ? "financiamento" as const : undefined })),
     };
   } catch {
     return null;

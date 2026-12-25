@@ -5,7 +5,7 @@ import type { FinanceData } from "@/lib/types";
 import type { Settings } from "@/lib/settings";
 import { brl, monthLabel } from "@/lib/analytics";
 import { addMonths, keyOf } from "@/lib/forecast";
-import { activeIn, personKey, type Vacation } from "@/lib/debt";
+import { activeIn, personKey, vacationsOf, type Vacation } from "@/lib/debt";
 import type { Receivable } from "@/lib/types";
 import { lastVacation, vacationEvents, vacationValues } from "@/lib/plan";
 import TripSheet from "./Viagem";
@@ -141,36 +141,59 @@ export function HomeCard({ data, settings, plan, setPlan, onSimulate }: { data: 
   );
 }
 
-/** Férias: quanto entra antes e quanto o salário seguinte cai. */
+/** Férias: quanto entra antes e quanto o salário seguinte cai, em um ou mais períodos. */
 export function VacationCard({ data, settings, plan, setPlan }: { data: FinanceData; settings: Settings; plan: Plan; setPlan: SetPlan }) {
   const last = useMemo(() => lastVacation(data), [data]);
   const salary = settings.incomeOverride || 0;
-  const v = plan.vacation;
-  const put = (x: Vacation | undefined) => setPlan((p) => ({ ...p, vacation: x, events: [...p.events.filter((e) => !e.id.startsWith("vac-")), ...vacationEvents(x, salary, last)] }));
-  const set = (p: Partial<Vacation>) => put({ ...(v || { month: addMonths(cur(), 6), days: last?.days || 15 }), ...p });
-  const x = v ? vacationValues(v, salary, last) : null;
+  const list = vacationsOf(plan);
+  const [open, setOpen] = useState<number | null>(null);
+  const put = (x: Vacation[]) => setPlan((p) => {
+    const sorted = [...x].sort((a, b) => a.month.localeCompare(b.month)).map((v) => ({ ...v, est: vacationValues({ ...v, pay: undefined }, salary, last).pay }));
+    return { ...p, vacation: undefined, vacations: sorted.length ? sorted : undefined, events: [...p.events.filter((e) => !e.id.startsWith("vac-")), ...vacationEvents(sorted, salary, last)] };
+  });
+  const add = () => {
+    const from = list.length ? addMonths(list[list.length - 1].month, 3) : addMonths(cur(), 6);
+    put([...list, { month: from, days: list.length ? 10 : last?.days || 15 }]);
+    setOpen(list.length);
+  };
   const num = (s: string) => (s === "" ? undefined : Math.max(0, Number(s)));
+  const total = list.reduce((x, v) => { const y = vacationValues(v, salary, last); return x + y.extra; }, 0);
   return (
     <section className="card">
-      <div className="row-between"><h2>Férias</h2>{v ? <button className="link" onClick={() => put(undefined)}>remover</button> : salary > 0 && <button className="chip" onClick={() => set({})}>＋ Planejar</button>}</div>
+      <div className="row-between"><h2>Férias</h2>{salary > 0 && list.length < 4 && <button className="chip" onClick={add}>{list.length ? "＋ Outro período" : "＋ Planejar"}</button>}</div>
       <p className="muted xsmall">
-        O adiantamento cai antes das férias, com um terço a mais, e o salário do mês seguinte vem menor.
+        O plano conta o seu salário normal todo mês e só o terço das férias como dinheiro a mais. O resto do adiantamento fica guardado para completar o salário seguinte, que vem menor.
         {last ? ` Nas de ${monthLabel(last.month, true)} entraram ${brl(last.pay)} a mais e o salário seguinte caiu ${brl(last.less)}.` : ""}
         {!salary ? " Informe o salário em \"Todo mês\" para calcular." : ""}
       </p>
-      {v && x && (
-        <div className="form">
-          <div className="grid2">
-            <label className="field">Adiantamento cai em<select value={v.month} onChange={(e) => set({ month: e.target.value })}>{nextMonths(25).map((m) => <option key={m} value={m}>{monthLabel(m, true)}</option>)}</select></label>
-            <label className="field">Dias de férias<select value={v.days} onChange={(e) => set({ days: Number(e.target.value), pay: undefined, less: undefined })}>{[...new Set([5, 10, 14, 15, 20, 30, v.days])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{n} dias</option>)}</select></label>
-            <label className="field">Entra a mais<input type="number" inputMode="decimal" min={0} placeholder={String(x.pay)} value={v.pay ?? ""} onChange={(e) => set({ pay: num(e.target.value) })} /></label>
-            <label className="field">Salário seguinte cai<input type="number" inputMode="decimal" min={0} placeholder={String(x.less)} value={v.less ?? ""} onChange={(e) => set({ less: num(e.target.value) })} /></label>
-          </div>
-          <label className="check"><input type="checkbox" checked={Boolean(v.sell)} onChange={(e) => set({ sell: e.target.checked ? 10 : undefined, pay: undefined })} /><span>Vender 10 dias</span></label>
-          <p className="small car-when">+{brl(x.pay)} em {monthLabel(v.month, true)} e −{brl(x.less)} em {monthLabel(addMonths(v.month, 1), true)}. De sobra mesmo ficam {brl(x.pay - x.less)}.</p>
-          <p className="muted xsmall">Estimativa. Quando vier o aviso de férias, troque pelos valores dele. A viagem entra em "Fora da rotina".</p>
-        </div>
-      )}
+      {list.map((v, i) => {
+        const x = vacationValues(v, salary, last);
+        // mudar o mês pode mudar a ordem: o período aberto continua sendo o mesmo
+        const set = (p: Partial<Vacation>) => {
+          const next = { ...v, ...p };
+          setOpen(list.filter((y, k) => k !== i && (y.month < next.month || (y.month === next.month && k < i))).length);
+          put(list.map((y, k) => (k === i ? next : y)));
+        };
+        return (
+          <details key={i} className="note" open={open === i}>
+            <summary className="small" onClick={(e) => { e.preventDefault(); setOpen(open === i ? null : i); }}>
+              <b>{monthLabel(v.month, true)}</b>, {v.days} dias: +{brl(x.extra)}
+            </summary>
+            <div className="form">
+              <div className="grid2">
+                <label className="field">Adiantamento cai em<select value={v.month} onChange={(e) => set({ month: e.target.value })}>{[...new Set([v.month, ...nextMonths(25)])].sort().map((m) => <option key={m} value={m}>{monthLabel(m, true)}</option>)}</select></label>
+                <label className="field">Dias de férias<select value={v.days} onChange={(e) => set({ days: Number(e.target.value), pay: undefined })}>{[...new Set([5, 10, 14, 15, 20, 30, v.days])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{n} dias</option>)}</select></label>
+                <label className="field">Valor do adiantamento<input type="number" inputMode="decimal" min={0} placeholder={String(x.pay)} value={v.pay ?? ""} onChange={(e) => set({ pay: num(e.target.value) })} /></label>
+              </div>
+              <label className="check"><input type="checkbox" checked={Boolean(v.sell)} onChange={(e) => set({ sell: e.target.checked ? 10 : undefined, pay: undefined })} /><span>Vender 10 dias</span></label>
+              <p className="small">Do adiantamento de {brl(x.pay)}, guarde {brl(x.pay - x.extra)} para o salário de {monthLabel(addMonths(v.month, 1), true)}.</p>
+              <p className="muted xsmall">Estimativa. Quando vier o aviso de férias, troque pelo valor dele. A viagem entra em "Fora da rotina".</p>
+              <button className="link" onClick={() => { setOpen(null); put(list.filter((_, k) => k !== i)); }}>Remover este período</button>
+            </div>
+          </details>
+        );
+      })}
+      {list.length > 0 && <p className="small car-when note">No total, {brl(total)} a mais no plano.</p>}
     </section>
   );
 }
