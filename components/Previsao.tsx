@@ -1,5 +1,6 @@
 "use client";
 
+import { OddIncome } from "./Cenarios";
 import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { FinanceData } from "@/lib/types";
@@ -62,6 +63,7 @@ export default function Previsao({ data, settings, setSettings, openConfig, goCe
             ? "Como fica se você continuar gastando como nos últimos 3 meses, sem a economia do plano."
             : "Só faturas e parcelas já lançadas e contas cadastradas. Não inclui o gasto do dia a dia, então serve para conferir o próximo mês, não para prever saldo."}
       </p>
+      <OddIncome plan={plan} setSettings={setSettings} />
       {negMonth ? (
         <div className="card alert bad">
           <b>⚠ Saldo pode ficar negativo em {monthLabel(negMonth.month, true)}</b>

@@ -40,6 +40,7 @@ export interface Routine {
   back?: number; // reembolsos que voltam por mês
   inst?: { value: number; n: number }; // compras parceladas novas por mês
   goalCut: number; // economia por cumprir as metas
+  catDaily?: Record<string, number>; // o mesmo, sem as parcelas: é a parte que dá para cortar
   catAvg?: Record<string, number>; // média de cada categoria quando o plano foi salvo: mede quanto as metas economizam
 }
 /** IPVA e licenciamento: o app monta as datas pelo final da placa. */
@@ -61,6 +62,8 @@ export interface Monthly {
   day?: number;
   /** quem manda o Pix: o app reconhece quando já caiu no mês */
   who?: string;
+  /** compra parcelada: não aumenta o limite do dia a dia */
+  inst?: boolean;
 }
 /** Férias: adiantamento com 1/3 num mês e salário menor no seguinte. */
 export interface Vacation {

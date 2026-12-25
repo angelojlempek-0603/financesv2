@@ -131,11 +131,12 @@ export function goalFit(data: FinanceData, s: Settings): GoalFit | null {
   return { need, have, gap: Math.max(0, need - have), rows, short: Math.max(0, left) };
 }
 /** Troca as metas sem mudar o plano: o que elas passam a garantir sai do corte extra. */
-export function applyGoalFit(data: FinanceData, s: Settings, limits: Record<string, number>, need: number): Settings {
+export function applyGoalFit(data: FinanceData, s: Settings, limits: Record<string, number>, need: number, exact = false): Settings {
   const next = { ...s, budgets: { ...s.budgets, ...limits } };
   const have = goalSavings(data, next).reduce((x, g) => x + g.save, 0);
   const old = s.plan || EMPTY_PLAN;
-  const extra = Math.max(0, Math.round((need - have) * 100) / 100);
+  // `exact`: a economia total é a pedida, mesmo que as metas garantam mais (aí o corte extra fica negativo)
+  const extra = Math.max(exact ? -Infinity : 0, Math.round((need - have) * 100) / 100);
   const plan: Plan = { ...old, meetGoals: true, extraCut: extra || undefined };
   const b = old.baseline;
   if (b?.routine) plan.baseline = { ...b, routine: { ...b.routine, goalCut: Math.round((need - extra) * 100) / 100 }, sign: b.sign === planSign(old) ? planSign(plan) : b.sign };
@@ -182,6 +183,8 @@ export interface PlanBase {
   cut: number;
   inst: { value: number; n: number }; // compras parceladas novas contadas por mês
   used: Record<string, number>; // quanto de cada gasto planejado já saiu, pela categoria dele
+  cats: { category: string; avg: number; value: number }[]; // dia a dia por categoria: a média e o que o plano conta, já com a meta
+  got: Set<string>; // entradas do plano que já caíram: "id|mês"
   routine: Routine;
   months: { month: string; income: number; out: number; repair: number; saved: number; events: number; toDebt: number }[];
 }
@@ -214,7 +217,10 @@ export function planBase(data: FinanceData, s: Settings, meetGoals: boolean): Pl
   const other = plan.otherIncome ?? 0;
   const monthly = plan.monthly || [];
   const steady = (kind: "entrada" | "gasto", m: string) => monthly.filter((x) => x.kind === kind).reduce((y, x) => y + monthlyIn(x, m, data), 0);
-  const goalCut = locked?.goalCut ?? goalSavings(data, s).reduce((x, g) => x + g.save, 0);
+  const goals = goalSavings(data, s);
+  const saveBy = new Map(goals.map((g) => [g.category, g.save]));
+  const perCat = locked?.catDaily ?? dailyByCat(data, s);
+  const goalCut = locked?.goalCut ?? goals.reduce((x, g) => x + g.save, 0);
   const cut = (meetGoals ? goalCut : 0) + (plan.extraCut || 0);
   const saved = new Set(plan.fromSavings);
   const repairBy: Record<string, number> = {};
@@ -244,6 +250,8 @@ export function planBase(data: FinanceData, s: Settings, meetGoals: boolean): Pl
     cut,
     inst: full.instOverride!,
     used: Object.fromEntries(events.filter((e) => e.kind === "gasto").map((e) => [e.id, e.amount - eventLeft(e, data, s)])),
+    cats: Object.entries(perCat).map(([category, avg]) => ({ category, avg, value: avg - (meetGoals ? Math.min(avg, saveBy.get(category) || 0) : 0) })).filter((x) => x.avg >= 1).sort((x, y) => y.avg - x.avg),
+    got: new Set(fc.rows.slice(0, 2).flatMap((r) => events.filter((e) => e.kind === "entrada" && eventIn(e, r.month) && settled(e, r.month, data, s.incomeOverride, events)).map((e) => `${e.id}|${r.month}`))),
     routine: {
       inst: locked?.inst ?? newInstallments(data),
       cards: Object.fromEntries(cards.map((c) => [c.account.id, Math.round(c.avgVariable)])),
@@ -252,6 +260,7 @@ export function planBase(data: FinanceData, s: Settings, meetGoals: boolean): Pl
       other,
       back: Math.round(fc.backAvg),
       goalCut: Math.round(goalCut),
+      catDaily: Object.fromEntries(Object.entries(perCat).filter(([, x]) => x > 1).map(([c, x]) => [c, Math.round(x * 100) / 100])),
       catAvg: locked?.catAvg ?? Object.fromEntries(Object.entries(catAverages(data)).filter(([, x]) => x.avg > 1).map(([c, x]) => [c, Math.round(x.avg * 100) / 100])),
     },
     months: fc.rows.map((r, i) => {
@@ -634,6 +643,27 @@ export function planTips(data: FinanceData, s: Settings, live: PlanRow[], tr: Tr
   return out.sort((a, b) => order[a.level] - order[b.level]);
 }
 
+/** Gasto do dia a dia: sem contas fixas, parcelas, vale, imposto nem viagem. É o que o limite do mês mede. */
+function isDaily(data: FinanceData, s: Settings) {
+  const type = new Map(data.accounts.map((a) => [a.id, a.type]));
+  const fixed = new Set(s.bills.map((b) => b.matchKey).filter(Boolean));
+  const names = new Set(s.bills.map((b) => descKey(b.name)));
+  return (t: FinanceData["transactions"][number]) => {
+    if (!isSpend(t) || t.apart || type.get(t.accountId) === "BENEFIT" || (t.totalInstallments || 0) > 1 || t.amount <= -3000) return false;
+    if (/^(Financiamento|Cartão não conectado|Taxes)$/.test(t.category)) return false;
+    const k = descKey(t.merchant || t.description);
+    return !fixed.has(k) && !names.has(k) && ![...names].some((n) => n && n.split(" ")[0].length >= 4 && k.startsWith(n.split(" ")[0]));
+  };
+}
+/** Média mensal do dia a dia por categoria, dos últimos 3 meses. */
+export function dailyByCat(data: FinanceData, s: Settings) {
+  const ok = isDaily(data, s);
+  const months = new Set(last3());
+  const out: Record<string, number> = {};
+  for (const t of data.transactions) if (!t.refund && months.has(monthKey(t.date)) && ok(t)) { const c = catPt(t.category); out[c] = (out[c] || 0) - t.amount / 3; }
+  return out;
+}
+
 export interface MonthBudget { limit: number; spent: number; left: number; perDay: number; days: number; extra: number; avg: number; starts: boolean }
 /**
  * Quanto dá para gastar no mês sem sair do plano: a sua média de gastos do dia a dia menos o corte combinado.
@@ -643,15 +673,7 @@ export function monthBudget(data: FinanceData, s: Settings): MonthBudget | null 
   const plan = s.plan;
   if (!plan?.baseline) return null;
   const cur = keyOf(new Date());
-  const type = new Map(data.accounts.map((a) => [a.id, a.type]));
-  const fixed = new Set(s.bills.map((b) => b.matchKey).filter(Boolean));
-  const names = new Set(s.bills.map((b) => descKey(b.name)));
-  const daily = (t: FinanceData["transactions"][number]) => {
-    if (!isSpend(t) || t.apart || type.get(t.accountId) === "BENEFIT" || (t.totalInstallments || 0) > 1 || t.amount <= -3000) return false;
-    if (/^(Financiamento|Cartão não conectado|Taxes)$/.test(t.category)) return false;
-    const k = descKey(t.merchant || t.description);
-    return !fixed.has(k) && !names.has(k) && ![...names].some((n) => n && n.split(" ")[0].length >= 4 && k.startsWith(n.split(" ")[0]));
-  };
+  const daily = isDaily(data, s);
   const sum = (m: string) => data.transactions.filter((t) => monthKey(t.date) === m && daily(t)).reduce((x, t) => x - t.amount, 0);
   const avg = plan.baseline.daily ?? last3().reduce((x, m) => x + sum(m), 0) / 3;
   const cut = (plan.meetGoals ? plan.baseline.routine?.goalCut ?? 0 : 0) + (plan.extraCut || 0);
@@ -660,7 +682,7 @@ export function monthBudget(data: FinanceData, s: Settings): MonthBudget | null 
   // viagem e outros gastos planejados do mês têm dinheiro separado
   const extra = plan.events.filter((e) => e.kind === "gasto" && e.month === month && !/^(car-|vac-less)/.test(e.id) && !catOfEvent(e, s) && e.amount < 3000).reduce((x, e) => x + e.amount, 0);
   // o que passou a sair todo mês depois de salvar o plano também tem dinheiro separado
-  const added = (plan.monthly || []).filter((x) => x.kind === "gasto" && x.from && x.from > (plan.baseline!.startedAt || plan.baseline!.savedAt).slice(0, 7) && activeIn(x, month)).reduce((x, m) => x + m.amount, 0);
+  const added = (plan.monthly || []).filter((x) => x.kind === "gasto" && !x.inst && !/^(inc|sal)-/.test(x.id) && x.from && x.from > (plan.baseline!.startedAt || plan.baseline!.savedAt).slice(0, 7) && activeIn(x, month)).reduce((x, m) => x + m.amount, 0);
   const limit = Math.max(0, avg - cut) + extra + added;
   const spent = starts ? 0 : sum(cur);
   const n = new Date();
