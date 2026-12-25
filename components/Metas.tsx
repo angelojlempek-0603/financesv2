@@ -1,5 +1,6 @@
 "use client";
 
+import { FitCard } from "./AjusteMetas";
 import { useMemo, useState } from "react";
 import { Area, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { FinanceData } from "@/lib/types";
@@ -8,6 +9,9 @@ import { allGoals, computeGoal, removeGoal, saveGoal, suggestGoals, type Goal, t
 import { addMonths, keyOf } from "@/lib/forecast";
 import { brl, catPt, monthLabel, pct } from "@/lib/analytics";
 import { C, ChartTip, Money, axisProps, yFmt } from "./ui";
+import Plano from "./Plano";
+import Fechamento from "./Fechamento";
+import Cenarios from "./Cenarios";
 
 const STATUS: Record<string, { label: string; cls: string }> = {
   ok: { label: "No ritmo", cls: "ok" },
@@ -24,7 +28,23 @@ const TYPES: { id: GoalType; label: string; hint: string }[] = [
   { id: "sobrar", label: "Sobrar", hint: "Quanto quer que sobre: entradas nas contas menos gastos." },
 ];
 
-export default function Metas({ data, settings, setSettings }: {
+export type MetasPart = "mes" | "plano" | "cenarios" | "fechamento";
+export default function MetasTab({ start = "mes", ...props }: { data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void; start?: MetasPart }) {
+  const [part, setPart] = useState<MetasPart>(start);
+  return (
+    <>
+      <div className="seg many" role="group" aria-label="Metas, plano, cenários ou fechamento">
+        <button className={part === "mes" ? "on" : ""} onClick={() => setPart("mes")}>Metas</button>
+        <button className={part === "plano" ? "on" : ""} onClick={() => setPart("plano")}>Plano</button>
+        <button className={part === "cenarios" ? "on" : ""} onClick={() => setPart("cenarios")}>Cenários</button>
+        <button className={part === "fechamento" ? "on" : ""} onClick={() => setPart("fechamento")}>Fechamento</button>
+      </div>
+      {part === "mes" ? <Metas {...props} /> : part === "plano" ? <Plano {...props} /> : part === "cenarios" ? <Cenarios {...props} /> : <Fechamento data={props.data} settings={props.settings} />}
+    </>
+  );
+}
+
+function Metas({ data, settings, setSettings }: {
   data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void;
 }) {
   const cur = keyOf(new Date());
@@ -33,7 +53,9 @@ export default function Metas({ data, settings, setSettings }: {
   const goals = allGoals(settings);
   const method = settings.goalMethod || "grandes";
   const results = useMemo(() => goals.map((g) => computeGoal(g, data, month, method, settings)), [goals, data, month, method, settings]); // eslint-disable-line
-  const suggestions = useMemo(() => suggestGoals(data, settings), [data, settings]);
+  // com plano, quem propõe limites é o ajuste ao plano
+  const planned = Boolean(settings.plan && (settings.plan.extraCut || settings.plan.meetGoals));
+  const suggestions = useMemo(() => suggestGoals(data, settings).filter((g) => !planned || g.type === "sobrar"), [data, settings, planned]);
   const accs = useMemo(() => Object.fromEntries(data.accounts.map((a) => [a.id, a.name])), [data]);
   const onTrack = results.filter((r) => r.status === "ok" || r.status === "atingida").length;
   const isCur = month === cur;
@@ -61,6 +83,8 @@ export default function Metas({ data, settings, setSettings }: {
           <p className="hero-sub" style={{ margin: "10px 0 2px" }}>Defina limites para o mês e acompanhe aqui, dia a dia, se está no ritmo.</p>
         )}
       </section>
+
+      {isCur && <FitCard data={data} settings={settings} setSettings={setSettings} />}
 
       {goals.length > 0 && isCur && (
         <>
@@ -156,7 +180,7 @@ function GoalCard({ r, onEdit, accs }: { r: GoalResult; onEdit: () => void; accs
                   <div className="cash-tot"><span>Deve sobrar no dia {r.series.length}</span><b>{brl(r.cash.end)}</b></div>
                 </>
               )}
-              <p className="muted xsmall">As compras no cartão deste mês só contam quando a fatura vence. O que ainda vai entrar e sair segue a aba Previsão. Abaixo, o que já saiu:</p>
+              <p className="muted xsmall">Salário que cai nos últimos dias do mês conta para o mês seguinte. As compras no cartão deste mês só contam quando a fatura vence. O que ainda vai entrar e sair segue a aba Previsão. Abaixo, o que já saiu:</p>
             </div>
           )}
           {r.txs.length === 0 && <p className="muted small">Nenhum gasto ainda neste mês.</p>}

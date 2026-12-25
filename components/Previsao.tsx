@@ -4,17 +4,24 @@ import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { FinanceData } from "@/lib/types";
 import type { Settings } from "@/lib/settings";
-import { cashForecast, cleanName, type CardBill, type ForecastRow } from "@/lib/forecast";
+import { cashForecast, cleanName, outdatedBills, type CardBill, type ForecastRow } from "@/lib/forecast";
 import { brl, catPt, monthLabel } from "@/lib/analytics";
+import { EMPTY_PLAN, planForecast, type Plan } from "@/lib/plan";
+import { CarCard, EventsCard, HomeCard, MonthlyCard, ReceivableCard, VacationCard } from "./Extras";
 import { C, ChartTip, Money, Stat, axisProps, yFmt } from "./ui";
 
 const fmtD = (d: Date) => d.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
 const KIND: Record<string, string> = { entrada: "Entrada", fixa: "Conta fixa", cartao: "Fatura", manual: "Conta cadastrada", variavel: "Estimativa", paga: "Já paga" };
 
-export default function Previsao({ data, settings, setSettings, openConfig }: {
-  data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void; openConfig: () => void;
+export default function Previsao({ data, settings, setSettings, openConfig, goCenarios }: {
+  data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void; openConfig: () => void; goCenarios: () => void;
 }) {
-  const f = useMemo(() => cashForecast(data, settings), [data, settings]);
+  const hasPlan = Boolean(settings.plan && (settings.plan.debts.length || settings.plan.events.length || settings.plan.monthly?.length));
+  const view = settings.forecastView === "plano" && !hasPlan ? "ritmo" : settings.forecastView || (hasPlan ? "plano" : settings.forecastMode === "completa" ? "ritmo" : "marcados");
+  const f = useMemo(
+    () => (view === "plano" ? planForecast(data, settings, settings.forecastMonths || 6) : cashForecast(data, { ...settings, forecastMode: view === "ritmo" ? "completa" : "compromissos" })),
+    [data, settings, view],
+  );
   const rows = f.rows.map((r) => ({ ...r, label: monthLabel(r.month), tipLabel: monthLabel(r.month, true) }));
   const last = rows[rows.length - 1];
   const negMonth = rows.find((r) => r.saldoFinal < 0);
@@ -26,7 +33,11 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
       ignoredRecurring: s.ignoredRecurring.includes(key) ? s.ignoredRecurring.filter((k) => k !== key) : [...s.ignoredRecurring, key],
     }));
 
-  const mode = settings.forecastMode || "compromissos";
+  const plan = settings.plan || EMPTY_PLAN;
+  const setPlan = (fn: (p: Plan) => Plan) => setSettings((s) => ({ ...s, plan: fn(s.plan || EMPTY_PLAN) }));
+  const withSavings = view === "plano" || settings.countSavings !== false;
+  const stale = useMemo(() => outdatedBills(data, settings), [data, settings]);
+  const pick = (v: NonNullable<Settings["forecastView"]>) => setSettings((s) => ({ ...s, forecastView: v }));
   const linked = new Set(settings.bills.map((b) => b.matchKey).filter(Boolean));
   const manualNames = new Set(settings.bills.map((b) => b.name.toLowerCase()));
   const addAsBill = (r: { key: string; name: string; amount: number; day: number; category: string }) =>
@@ -39,14 +50,17 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
     }));
   return (
     <>
-      <div className="seg">
-        <button className={mode === "compromissos" ? "on" : ""} onClick={() => setSettings((s) => ({ ...s, forecastMode: "compromissos" }))}>Só compromissos</button>
-        <button className={mode === "completa" ? "on" : ""} onClick={() => setSettings((s) => ({ ...s, forecastMode: "completa" }))}>Com estimativas</button>
+      <div className="seg many" role="group" aria-label="O que a previsão considera">
+        {hasPlan && <button className={view === "plano" ? "on" : ""} onClick={() => pick("plano")}>Com o plano</button>}
+        <button className={view === "ritmo" ? "on" : ""} onClick={() => pick("ritmo")}>No ritmo atual</button>
+        <button className={view === "marcados" ? "on" : ""} onClick={() => pick("marcados")}>Só o marcado</button>
       </div>
       <p className="muted xsmall mode-note">
-        {mode === "compromissos"
-          ? "Conta só o que já está marcado: compras e parcelas já lançadas nos cartões e as contas fixas que você cadastrou."
-          : "Soma também a média dos seus gastos no cartão, as contas recorrentes detectadas e os outros gastos da conta."}
+        {view === "plano"
+          ? "Os mesmos números do Plano: seu gasto médio, menos a economia que você se propôs, com viagem, mudança e empréstimo."
+          : view === "ritmo"
+            ? "Como fica se você continuar gastando como nos últimos 3 meses, sem a economia do plano."
+            : "Só faturas e parcelas já lançadas e contas cadastradas. Não inclui o gasto do dia a dia, então serve para conferir o próximo mês, não para prever saldo."}
       </p>
       {negMonth ? (
         <div className="card alert bad">
@@ -65,14 +79,38 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
       )}
 
       <section className="card hero">
-        <span className="hero-k">Saldo previsto nas contas · fim de {monthLabel(last.month, true)}</span>
+        <span className="hero-k">{withSavings && f.savings > 0 ? "Contas + guardado" : "Saldo previsto nas contas"}, fim de {monthLabel(last.month, true)}{view === "marcados" ? ", antes do gasto do dia a dia" : ""}</span>
         <Money v={last.saldoFinal} className={`hero-n ${last.saldoFinal < 0 ? "neg" : ""}`} />
         <div className="stats3">
-          <Stat label="Saldo hoje" value={brl(f.startBalance, true)} />
+          <Stat label="Hoje" value={brl(f.startBalance + (withSavings ? f.savings : 0), true)} />
           <Stat label="Entra / mês" value={brl(rows.slice(1).reduce((s, r) => s + r.entradas, 0) / Math.max(1, rows.length - 1), true)} />
           <Stat label="Sai / mês" value={brl(rows.slice(1).reduce((s, r) => s + r.saidas, 0) / Math.max(1, rows.length - 1), true)} />
         </div>
       </section>
+
+      {f.savings > 0 && view !== "plano" && (
+        <label className="card check pl-check">
+          <input type="checkbox" checked={withSavings} onChange={(e) => setSettings((s) => ({ ...s, countSavings: e.target.checked }))} />
+          <span>Somar o que está guardado ({brl(f.savings)})</span>
+        </label>
+      )}
+
+      {stale.length > 0 && (
+        <section className="card alert warn2">
+          <b>{stale.length === 1 ? "Uma conta fixa mudou" : `${stale.length} contas fixas mudaram`} de valor</b>
+          <ul className="list pl-stale">
+            {stale.map((x) => <li key={x.bill.id}><div><b>{cleanName(x.bill.name)}</b></div><span>{brl(x.bill.amount)} → <b>{brl(x.last)}</b></span></li>)}
+          </ul>
+          <button className="chip on" onClick={() => setSettings((s) => ({ ...s, bills: s.bills.map((b) => { const n = stale.find((x) => x.bill.id === b.id); return n ? { ...b, amount: n.last } : b; }) }))}>Usar o último valor pago</button>
+        </section>
+      )}
+
+      <MonthlyCard data={data} settings={settings} setSettings={setSettings} plan={plan} setPlan={setPlan} />
+      <ReceivableCard data={data} settings={settings} setSettings={setSettings} />
+      <CarCard data={data} plan={plan} setPlan={setPlan} />
+      <HomeCard data={data} settings={settings} plan={plan} setPlan={setPlan} onSimulate={goCenarios} />
+      <VacationCard data={data} settings={settings} plan={plan} setPlan={setPlan} />
+      <EventsCard data={data} settings={settings} plan={plan} setPlan={setPlan} />
 
       <section className="card">
         <h2>Entradas e saídas previstas</h2>
@@ -188,7 +226,7 @@ export default function Previsao({ data, settings, setSettings, openConfig }: {
           <div key={c.account.id} className="fcard">
             <div className="row-between">
               <b>{c.account.name}</b>
-              <span className="muted xsmall">fecha dia {c.cycle.closeDay} · vence dia {c.cycle.dueDay}{c.cycle.source === "histórico" ? " (pelo histórico)" : ""}</span>
+              <span className="muted xsmall">compras até dia {c.cycle.closeDay} · vence dia {c.cycle.dueDay}{c.cycle.source === "histórico" ? " (pelo histórico)" : ""}</span>
             </div>
             <ul className="list">
               {c.bills.slice(0, settings.forecastMonths).map((b) => (
@@ -265,10 +303,10 @@ function BillRow({ accountId, b, setSettings }: { accountId: string; b: CardBill
   return (
     <li className="bill-li">
       <div>
-        <b>Vence {fmtD(b.dueDate)} <span className={`badge ${b.status === "fechada" ? "ok" : b.status === "futura" ? "muted" : ""}`}>{b.status}</span></b>
+        <b>Vence {fmtD(b.dueDate)} <span className={`badge ${b.status === "fechada" ? "ok" : b.status === "futura" ? "muted" : ""}`}>{b.known < 0 ? "crédito" : b.paid > 0 && b.known === 0 ? "paga" : b.status}</span></b>
         <span className="muted xsmall">
           {b.overridden ? "valor informado por você" : (
-            <>a pagar {brl(b.known, true)}{b.installments > 0 && ` (parcelas ${brl(b.installments, true)})`}{b.paidEarly > 0 && ` · já pago antecipado ${brl(b.paidEarly, true)}`}{b.estimated > 0 && ` + estimativa de novas compras até ${b.closeDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}: ${brl(b.estimated, true)}`}</>
+            <>{b.known < 0 ? "crédito de" : b.paid > 0 && b.known === 0 ? "paga" : "a pagar"} {brl(b.paid > 0 && b.known === 0 ? b.net : Math.abs(b.known), true)}{b.credit > 0 && ` · já com crédito de ${brl(b.credit, true)}`}{b.installments > 0 && ` (parcelas ${brl(b.installments, true)})`}{b.paidEarly > 0 && ` · já pago antecipado ${brl(b.paidEarly, true)}`}{b.estimated > 0 && ` + estimativa de novas compras até ${b.closeDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}: ${brl(b.estimated, true)}`}</>
           )}
         </span>
         {edit && (

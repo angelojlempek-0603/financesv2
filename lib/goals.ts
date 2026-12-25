@@ -1,6 +1,6 @@
 import type { FinanceData, Transaction } from "./types";
 import type { Settings } from "./settings";
-import { catPt, isFuture, isInternal, monthKey } from "./analytics";
+import { catPt, isFuture, isInternal, monthKey, isSpend, incomeMonth } from "./analytics";
 import { addMonths, cashForecast, descKey, detectRecurring, keyOf } from "./forecast";
 
 export type GoalType = "gasto_total" | "categoria" | "cartao" | "sobrar";
@@ -86,7 +86,8 @@ function spendTxs(g: Goal, data: FinanceData): Transaction[] {
   // "sobrar" compara com a renda que entra nas contas: gastos do vale (Alelo etc.) ficam de fora
   const benefit = new Set(data.accounts.filter((a) => a.type === "BENEFIT").map((a) => a.id));
   return data.transactions.filter((t) => {
-    if (t.amount >= 0 || isInternal(t) || isFuture(t)) return false;
+    if (!isSpend(t)) return false;
+    if (t.apart && g.type !== "sobrar") return false; // viagem tem orçamento próprio
     if (g.type === "sobrar" && benefit.has(t.accountId)) return false;
     if (g.type === "categoria") return catPt(t.category) === g.category;
     if (g.type === "cartao") return t.accountId === g.accountId;
@@ -161,7 +162,7 @@ function bigModel(
 function incomeOf(data: FinanceData, month: string) {
   const banks = new Set(data.accounts.filter((a) => a.type === "BANK").map((a) => a.id));
   return data.transactions
-    .filter((t) => banks.has(t.accountId) && t.amount > 0 && !isInternal(t) && !isFuture(t) && monthKey(t.date) === month)
+    .filter((t) => banks.has(t.accountId) && t.amount > 0 && !isInternal(t) && !isFuture(t) && incomeMonth(t) === month)
     .reduce((x, t) => x + t.amount, 0);
 }
 
@@ -180,7 +181,7 @@ function bankSpends(data: FinanceData, month: string) {
   return data.transactions.filter((t) => banks.has(t.accountId) && t.amount < 0 && !isInternal(t) && !isFuture(t) && monthKey(t.date) === month);
 }
 
-function cashOf(data: FinanceData, month: string) {
+export function cashOf(data: FinanceData, month: string) {
   const received = incomeOf(data, month);
   const spends = bankSpends(data, month);
   const pays = cardPayments(data, month);
@@ -218,7 +219,7 @@ function computeSave(g: Goal, data: FinanceData, month: string, s: Settings): Go
   const byDay = new Array(n + 1).fill(0);
   const banks = new Set(data.accounts.filter((a) => a.type === "BANK").map((a) => a.id));
   for (const t of data.transactions)
-    if (banks.has(t.accountId) && t.amount > 0 && !isInternal(t) && !isFuture(t) && monthKey(t.date) === month) byDay[Math.min(n, dayOf(t.date))] += t.amount;
+    if (banks.has(t.accountId) && t.amount > 0 && !isInternal(t) && !isFuture(t) && incomeMonth(t) === month) byDay[t.incomeMonth ? 1 : Math.min(n, dayOf(t.date))] += t.amount;
   for (const t of c.spends) byDay[Math.min(n, dayOf(t.date))] += t.amount;
   for (const t of c.pays) byDay[Math.min(n, dayOf(t.date))] -= t.amount;
   for (let d = 1; d <= n; d++) byDay[d] += byDay[d - 1];

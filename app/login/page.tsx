@@ -28,10 +28,10 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
         {hasBio ? (
           <details open={Boolean(erro)} className="pw">
             <summary>Entrar com senha</summary>
-            <LoginForm erro={Boolean(erro)} />
+            <LoginForm erro={erro} />
           </details>
         ) : (
-          <LoginForm erro={Boolean(erro)} autoFocus />
+          <LoginForm erro={erro} autoFocus />
         )}
         <p className="login-foot"><ILock size={14} /> Só leitura: o app não movimenta nada nos seus bancos.</p>
       </section>
@@ -39,11 +39,11 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
   );
 }
 
-function LoginForm({ erro, autoFocus }: { erro: boolean; autoFocus?: boolean }) {
+function LoginForm({ erro, autoFocus }: { erro?: string; autoFocus?: boolean }) {
   return (
     <form method="post" action="/api/login" className="login-form">
       <PasswordField autoFocus={autoFocus} />
-      {erro && <p className="err" role="alert">Senha incorreta. Confira maiúsculas e espaços.</p>}
+      {erro && <p className="err" role="alert">{erro === "espera" ? "Muitas tentativas. Espere 15 minutos e tente de novo, ou entre com a biometria, se já ativou." : "Senha incorreta. Confira maiúsculas e espaços."}</p>}
       <button type="submit" className="btn primary">Entrar</button>
     </form>
   );

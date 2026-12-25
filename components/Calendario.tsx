@@ -17,7 +17,7 @@ export default function Calendario({ data, settings, onEdit }: { data: FinanceDa
   const today = new Date();
   const todayKey = keyOf(today);
   const [month, setMonth] = useState(todayKey);
-  const [sel, setSel] = useState<string | null>(today.toISOString().slice(0, 10));
+  const [sel, setSel] = useState<string | null>(isoDay(today));
   const [showInternal, setShowInternal] = useState(false);
   const accs = accountMap(data.accounts);
 

@@ -169,14 +169,15 @@ export default function Config({ data, settings, setSettings, syncStatus, onClos
           <input type="number" inputMode="decimal" placeholder="Se vazio, usa a média das entradas" value={settings.incomeOverride ?? ""}
             onChange={(e) => setSettings((s) => ({ ...s, incomeOverride: e.target.value ? Number(e.target.value) : undefined }))} />
         </label>
+        <p className="muted xsmall" style={{ marginTop: 8 }}>Ajuda de alguém e outras rendas mensais ficam em Previsão, em "Todo mês".</p>
         <p className="muted xsmall" style={{ marginTop: 14 }}>
           Quanto cai por mês em cada vale. O app credita sozinho no dia informado, todo mês, e o saldo do vale fica certo sem você lançar a recarga.
         </p>
         {([["alimentacao", "Alelo Alimentação"], ["refeicao", "Alelo Refeição"]] as const).map(([kind, defName]) => {
           const card = settings.benefitCards.find((c) => c.kind === kind);
-          const setMonthly = (field: "monthly" | "creditDay", raw: string) =>
+          const setMonthly = (field: "monthly" | "creditDay" | "until", raw: string) =>
             setSettings((s) => {
-              const v = raw === "" ? undefined : Number(raw);
+              const v: any = raw === "" ? undefined : field === "until" ? raw : Number(raw);
               const cur = s.benefitCards.find((c) => c.kind === kind);
               const since = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}`;
               if (!cur) {
@@ -196,6 +197,14 @@ export default function Config({ data, settings, setSettings, syncStatus, onClos
               <label className="field">Dia do crédito
                 <input type="number" min={1} max={31} placeholder="1" value={card?.creditDay ?? ""} onChange={(e) => setMonthly("creditDay", e.target.value)} disabled={!card?.monthly} />
               </label>
+              {card?.monthly ? (
+                <label className="field">Recebo até
+                  <select value={card.until || ""} onChange={(e) => setMonthly("until", e.target.value)}>
+                    <option value="">sem fim</option>
+                    {Array.from({ length: 24 }, (_, i) => { const d = new Date(new Date().getFullYear(), new Date().getMonth() + i, 1); const m = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; return <option key={m} value={m}>{d.toLocaleDateString("pt-BR", { month: "short", year: "2-digit" }).replace(". de ", "/")}</option>; })}
+                  </select>
+                </label>
+              ) : null}
             </div>
           );
         })}
@@ -380,9 +389,10 @@ function Diagnostico({ settings }: { settings: Settings }) {
             valor: t.amount,
             categoriaPluggy: catPt(t.category),
             categoriaNoApp: v ? catPt(v.category) : null,
-            contaComo: !v ? "ignorada" : why ? "interna" : t.amount < 0 ? "gasto" : "entrada",
+            contaComo: !v ? "ignorada" : why ? "interna" : v.refund ? "estorno" : t.amount < 0 ? "gasto" : "entrada",
             motivoInterna: why,
             contraparte: t.counterpart,
+            comerciante: t.merchant,
             parcela: t.totalInstallments ? `${t.installmentNumber}/${t.totalInstallments}` : undefined,
             nota: v?.note,
             pluggy: t.raw,
@@ -396,6 +406,7 @@ function Diagnostico({ settings }: { settings: Settings }) {
         const m = (meses[monthKey(t.data)] ??= { entradas: 0, gastos: 0, internasSaida: 0, internasEntrada: 0 });
         const v = Math.abs(t.valor);
         if (t.contaComo === "gasto") m.gastos += v;
+        else if (t.contaComo === "estorno") m.gastos -= v;
         else if (t.contaComo === "entrada") m.entradas += v;
         else if (t.valor < 0) m.internasSaida += v;
         else m.internasEntrada += v;
@@ -410,6 +421,7 @@ function Diagnostico({ settings }: { settings: Settings }) {
         conexoes: raw.items,
         avisos: raw.warnings,
         contas: raw.accounts,
+        investimentos: raw.investments,
         resumoPorMes: round(meses),
         faturasDoBanco: raw.bills,
         previsao: round({

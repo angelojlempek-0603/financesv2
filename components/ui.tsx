@@ -58,7 +58,8 @@ export function ChartTip({ active, payload, label }: any) {
 }
 
 export const axisProps = { get stroke() { return C.axis; }, fontSize: 11, tickLine: false, axisLine: false, fontFamily: "inherit" };
-export const yFmt = (v: number) => (Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : String(Math.round(v)));
+export const yFmt = (v: number) =>
+  Math.abs(v) >= 1000 ? `${(v / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}k` : String(Math.round(v));
 
 export function HBars({ rows, max, onClick, selected }: { rows: { label: string; value: number; sub?: string }[]; max?: number; onClick?: (label: string) => void; selected?: string | null }) {
   const m = max ?? Math.max(1, ...rows.map((r) => r.value));
@@ -87,14 +88,17 @@ export function HBars({ rows, max, onClick, selected }: { rows: { label: string;
 }
 
 
-export function TxRow({ t, accName, onClick }: { t: Transaction; accName?: string; onClick: () => void }) {
+export function TxRow({ t, accName, onClick, picked }: { t: Transaction; accName?: string; onClick: () => void; picked?: boolean }) {
   return (
-    <button className="tx-row" onClick={onClick}>
+    <button className={`tx-row ${picked ? "picked" : ""}`} onClick={onClick} aria-pressed={picked}>
+      {picked !== undefined && <span className="pick" aria-hidden="true">{picked ? "✓" : ""}</span>}
       <div>
         <b>{t.description}</b>
         <span className="muted xsmall">
           {isInternal(t) && <span className="tag-int">↔ entre contas</span>}
           {isFuture(t) && <span className="tag-int">próxima fatura</span>}
+          {t.reimb && <span className="tag-int">{t.reimb === "ok" ? "↩ devolvido" : "↩ a receber"}</span>}
+          {t.settles && <span className="tag-int">↩ quitou gasto marcado</span>}
           {catPt(t.category)}{t.originalCategory ? " ✎" : ""} · {accName}
           {t.totalInstallments && t.totalInstallments > 1 ? ` · ${t.installmentNumber}/${t.totalInstallments}` : ""}
         </span>

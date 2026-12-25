@@ -18,7 +18,7 @@ export function autoCredits(settings: Settings): BenefitTx[] {
     for (let guard = 0; guard < 60; guard++) {
       const last = new Date(y, m, 0).getDate();
       const date = `${y}-${String(m).padStart(2, "0")}-${String(Math.min(c.creditDay || 1, last)).padStart(2, "0")}`;
-      if (date > todayIso) break;
+      if (date > todayIso || (c.until && date.slice(0, 7) > c.until)) break;
       out.push({ id: `auto-${c.id}-${y}-${m}`, cardId: c.id, date, description: `Crédito mensal ${c.name}`, amount: c.monthly, category: "Benefício" });
       m++;
       if (m > 12) { m = 1; y++; }

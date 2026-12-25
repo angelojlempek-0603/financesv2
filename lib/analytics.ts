@@ -20,11 +20,25 @@ const PT: Record<string, string> = {
   "Bank fees": "Tarifas bancárias", "Interests charged": "Juros", Donations: "Doações", "Pet supplies and vet": "Pet",
   "Sem categoria": "Sem categoria",
 };
+Object.assign(PT, {
+  // nomes que a Pluggy manda e que faltavam traduzir; parecidos viram uma categoria só
+  Automotive: "Carro", "Tolls and in vehicle payment": "Pedágio", "Sports goods": "Esportes", "Sporting goods": "Esportes",
+  Houseware: "Casa", "Kids and toys": "Brinquedos", Bookstore: "Livros", "Office supplies": "Papelaria",
+  University: "Educação", School: "Educação", "Online courses": "Educação", Gaming: "Jogos", Gas: "Gás",
+  Accomodation: "Hospedagem", "Video streaming": "Assinaturas", "Music streaming": "Assinaturas", "Digital services": "Assinaturas",
+  "Cinema, theater and concerts": "Cinema e shows", Tickets: "Cinema e shows", "Hospital clinics and labs": "Saúde",
+  "Wellness and fitness": "Academia", "Tax on financial operations": "IOF e tarifas", "Credit card fees": "IOF e tarifas",
+  "Bank fees": "IOF e tarifas", "Proceeds interests and dividends": "Rendimentos", "Loans and financing": "Financiamento",
+  "Automatic investment": "Investimentos", "Transfer - Internal": "Transf. entre contas próprias",
+  Telecommunications: "Internet e telefone", Internet: "Internet e telefone", Mobile: "Internet e telefone",
+  "Online shopping": "Compras", Transfers: "Pix e transferências", "Transfer - PIX": "Pix e transferências",
+  "Transfer - TED": "Pix e transferências", "Transfer - Bank Slip": "Pix e transferências", "Transfer - Bank slip": "Pix e transferências",
+});
 export const catPt = (c: string) => PT[c] || c;
 
 /** Movimentações que não são gasto/renda real (evita contar duas vezes). */
-const INTERNAL = /same person transfer|entre contas próprias|^investimentos$|renda fixa|renda variável|credit card payment|^investments$|fixed income|variable income|investment|mesma titularidade|pagamento de fatura|resgate|aplica/i;
-const INTERNAL_DESC = /PAGAMENTO (DE )?FATURA|PAGTO\.? (DE )?FATURA|PGTO\.? (DE )?FATURA|PAG FATURA|FATURA CARTAO|PAGAMENTO RECEBIDO|PAGTO\.? POR DEB|PAGTO ANTECIPADO|GASTOS CARTAO DE CREDITO|DEB(ITO)? AUT(OMATICO)?\.? FATURA|MESMA TITULARIDADE|ENTRE CONTAS|APLICACAO|APLICAÇÃO|RESGATE|\bRDB\b|CAIXINHA|PORQUINHO|COFRINHO|TESOURO DIRETO|POUPANCA AUTOMATICA/i;
+const INTERNAL = /empréstimo recebido|same person transfer|entre contas próprias|^investimentos$|renda fixa|renda variável|credit card payment|^investments$|fixed income|variable income|investment|mesma titularidade|pagamento de fatura|resgate|aplica/i;
+const INTERNAL_DESC = /PAGAMENTO (DE )?FATURA|PAGTO\.? (DE )?FATURA|PGTO\.? (DE )?FATURA|PAG FATURA|FATURA CARTAO|PAGAMENTO RECEBIDO|PAGTO\.? POR DEB|PAGTO ANTECIPADO|GASTOS CARTAO DE CREDITO|DEB(ITO)? AUT(OMATICO)?\.? FATURA|MESMA TITULARIDADE|ENTRE CONTAS|APLICACAO|APLICAÇÃO|RESGATE|\bRDB\b|CAIXINHA|PORQUINHO|COFRINHO|TESOURO DIRETO|POUPANCA AUTOMATICA|TRANSFER SALDO POUPANCA|BAIXA AUTOM(AT)? (C CORRENTE|POUPANCA)/i;
 /** Explica por que a transação não conta como gasto/renda (ou null se conta). */
 export function internalWhy(t: Transaction): string | null {
   if (!isInternal(t)) return null;
@@ -39,6 +53,16 @@ export function isInternal(t: Transaction) {
   if (t.internal !== undefined && t.originalCategory === undefined) return t.internal;
   return INTERNAL.test(t.category) || INTERNAL_DESC.test(t.description) || /PAGAMENTO FATURA|PAGTO FATURA|MESMA TITULARIDADE/i.test(t.description);
 }
+
+/** Conta como gasto? Compras (negativas) e estornos no cartão (positivos, que abatem). Some sempre `-t.amount`. */
+export const isSpend = (t: Transaction) => (t.amount < 0 || t.refund === true) && !t.reimb && !t.settles && !isInternal(t) && !isFuture(t);
+/** Mês a que a renda pertence: salário adiantado para o dia 30 ou 31 conta no mês seguinte. */
+export const incomeMonth = (t: Transaction) => t.incomeMonth || t.date.slice(0, 7);
+/** Pix de quem devolve o que você adiantou: abate do gasto, não é renda */
+export const REFUND_CAT = "Reembolsos";
+export const isSalary = (t: Transaction) => /sal[aá]rio|salary/i.test(t.category) || /SALARIO|SALDO C\/SAL/i.test(t.description);
+/** Conta como renda? */
+export const isIncome = (t: Transaction) => t.amount > 0 && !t.refund && !isInternal(t) && !isFuture(t);
 
 // ---------- datas ----------
 export const monthKey = (iso: string) => iso.slice(0, 7);
@@ -66,6 +90,8 @@ export const brl = (v: number, compact = false) =>
   compact && Math.abs(v) >= 1000
     ? `${v < 0 ? "-" : ""}R$ ${(Math.abs(v) / 1000).toLocaleString("pt-BR", { maximumFractionDigits: Math.abs(v) >= 100000 ? 0 : 1 })} mil`
     : v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+/** sem centavos, para simulações */
+export const brl0 = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 });
 export const pct = (v: number) => `${(v * 100).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`;
 
 // ---------- análises ----------
@@ -78,10 +104,10 @@ export function cashflow(data: FinanceData, months: string[]) {
   const idx = Object.fromEntries(months.map((m, i) => [m, i]));
   for (const t of data.transactions) {
     if (isInternal(t) || isFuture(t)) continue;
-    const i = idx[monthKey(t.date)];
+    const i = idx[isIncome(t) ? incomeMonth(t) : monthKey(t.date)];
     if (i === undefined) continue;
-    if (t.amount > 0) rows[i].entradas += t.amount;
-    else rows[i].saidas += -t.amount;
+    if (isIncome(t)) rows[i].entradas += t.amount;
+    else if (isSpend(t)) rows[i].saidas += -t.amount;
   }
   for (const r of rows) r.saldo = r.entradas - r.saidas;
   return rows;
@@ -105,10 +131,11 @@ export function balanceHistory(data: FinanceData, months: string[]) {
   return out;
 }
 
-export function spendByCategory(data: FinanceData, monthsSet: Set<string>) {
+/** `routine`: sem os gastos com orçamento próprio (viagem particular) */
+export function spendByCategory(data: FinanceData, monthsSet: Set<string>, routine = false) {
   const map: Record<string, { total: number; count: number }> = {};
   for (const t of data.transactions) {
-    if (t.amount >= 0 || isInternal(t) || isFuture(t) || !monthsSet.has(monthKey(t.date))) continue;
+    if (!isSpend(t) || !monthsSet.has(monthKey(t.date)) || (routine && t.apart)) continue;
     const c = catPt(t.category);
     map[c] ??= { total: 0, count: 0 };
     map[c].total += -t.amount;
@@ -116,13 +143,14 @@ export function spendByCategory(data: FinanceData, monthsSet: Set<string>) {
   }
   return Object.entries(map)
     .map(([category, v]) => ({ category, ...v }))
+    .filter((c) => c.total > 0.005)
     .sort((a, b) => b.total - a.total);
 }
 
 export function topMerchants(data: FinanceData, monthsSet: Set<string>, n = 10) {
   const map: Record<string, { total: number; count: number }> = {};
   for (const t of data.transactions) {
-    if (t.amount >= 0 || isInternal(t) || isFuture(t) || !monthsSet.has(monthKey(t.date))) continue;
+    if (!isSpend(t) || !monthsSet.has(monthKey(t.date))) continue;
     const name = (t.merchant || t.description.replace(/\s+\d+\/\d+$/, "").replace(/\s{2,}.*/, "")).trim().toUpperCase().slice(0, 32);
     map[name] ??= { total: 0, count: 0 };
     map[name].total += -t.amount;
@@ -130,45 +158,9 @@ export function topMerchants(data: FinanceData, monthsSet: Set<string>, n = 10) 
   }
   return Object.entries(map)
     .map(([name, v]) => ({ name, ...v }))
+    .filter((c) => c.total > 0.005)
     .sort((a, b) => b.total - a.total)
     .slice(0, n);
-}
-
-/** Parcelas que ainda vão cair, projetadas por mês. */
-export function futureInstallments(data: FinanceData) {
-  // pega a última parcela vista de cada compra parcelada
-  const latest: Record<string, Transaction> = {};
-  for (const t of data.transactions) {
-    if (!t.totalInstallments || t.totalInstallments < 2 || !t.installmentNumber) continue;
-    const key = `${t.accountId}|${t.description.replace(/\s*\d+\s*\/\s*\d+\s*$/, "").trim()}|${t.totalInstallments}|${Math.abs(t.amount).toFixed(2)}`;
-    if (!latest[key] || latest[key].installmentNumber! < t.installmentNumber) latest[key] = t;
-  }
-  const purchases = Object.values(latest)
-    .filter((t) => t.installmentNumber! < t.totalInstallments!)
-    .map((t) => {
-      const remaining = t.totalInstallments! - t.installmentNumber!;
-      return {
-        description: t.description.replace(/\s*\d+\s*\/\s*\d+\s*$/, "").trim(),
-        accountId: t.accountId,
-        value: Math.abs(t.amount),
-        remaining,
-        totalLeft: remaining * Math.abs(t.amount),
-        progress: `${t.installmentNumber}/${t.totalInstallments}`,
-        lastDate: t.date,
-      };
-    })
-    .sort((a, b) => b.totalLeft - a.totalLeft);
-
-  const ahead = lastMonths(1)[0];
-  const [y, m] = ahead.split("-").map(Number);
-  const proj: { month: string; label: string; valor: number }[] = [];
-  for (let i = 1; i <= 12; i++) {
-    const d = new Date(y, m - 1 + i, 1);
-    const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    proj.push({ month: k, label: monthLabel(k, true), valor: 0 });
-  }
-  for (const p of purchases) for (let i = 0; i < p.remaining && i < 12; i++) proj[i].valor += p.value;
-  return { purchases, projection: proj.filter((p, i) => p.valor > 0 || i < 3) };
 }
 
 export const INV_TYPE: Record<string, string> = {

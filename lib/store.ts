@@ -25,6 +25,33 @@ export async function writeSettings(value: unknown) {
   await redis.set(KEY, value);
 }
 
+// ---------- tentativas de senha ----------
+const WINDOW = 15 * 60; // segundos
+const hits = new Map<string, { n: number; end: number }>(); // sem banco de dados, conta na memória do servidor
+/** Conta mais uma tentativa e diz quantas já foram nos últimos 15 minutos. */
+export async function countTry(who: string): Promise<number> {
+  const slot = Math.floor(Date.now() / 1000 / WINDOW);
+  const key = `pf:login:${who}:${slot}`;
+  if (url && token) {
+    try {
+      const r = new Redis({ url, token });
+      const n = await r.incr(key);
+      if (n === 1) await r.expire(key, WINDOW);
+      return n;
+    } catch { /* banco fora do ar: segue pela memória */ }
+  }
+  for (const [k, v] of hits) if (v.end < Date.now()) hits.delete(k);
+  const h = hits.get(key) || { n: 0, end: Date.now() + WINDOW * 1000 };
+  h.n++;
+  hits.set(key, h);
+  return h.n;
+}
+export async function clearTries(who: string) {
+  const key = `pf:login:${who}:${Math.floor(Date.now() / 1000 / WINDOW)}`;
+  hits.delete(key);
+  if (url && token) await new Redis({ url, token }).del(key).catch(() => 0);
+}
+
 // ---------- biometria (passkeys) ----------
 export interface StoredPasskey {
   id: string;

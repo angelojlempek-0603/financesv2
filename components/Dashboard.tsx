@@ -5,21 +5,27 @@ import {
   Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import type { FinanceData, Transaction } from "@/lib/types";
-import {
-  INV_TYPE, accountMap, balanceHistory, brl, cashflow, catPt, isFuture, isInternal, lastMonths,
+import { REFUND_CAT,
+  INV_TYPE, accountMap, balanceHistory, brl, cashflow, catPt, isFuture, isInternal, isSpend, lastMonths,
   monthKey, monthLabel, pct, spendByCategory, topMerchants,
 } from "@/lib/analytics";
 import Previsao from "./Previsao";
 import { IAuto, ICalendar, ICard, IForecast, IGear, IGoal, IHome, IInvest, ILock, ILogout, IMoon, IPie, IRefresh, ISun, Logo } from "./icons";
-import Metas from "./Metas";
+import Metas, { type MetasPart } from "./Metas";
+import { ClosingMini } from "./Fechamento";
+import { ReceivableCard } from "./Extras";
+import { CatsCard, TripMini, useBulk } from "./Categorias";
+import { keepRecords, pixPeople } from "@/lib/plan";
+import { BudgetCard, DuesCard, PlanMini } from "./Acompanhar";
 import { BenefitEntrySheet } from "./Beneficio";
 import { useTheme, type ThemeMode } from "@/lib/theme";
 import Config, { leftFromUntil } from "./Config";
 import Calendario from "./Calendario";
 import TxEditor from "./TxEditor";
 import { useSettings, type Settings } from "@/lib/settings";
-import { cardForecast, descKey, keyOf } from "@/lib/forecast";
+import { addMonths, cardForecast, descKey, externalCards, keyOf, type ExternalCard } from "@/lib/forecast";
 import { buildView } from "@/lib/view";
+import { staleBanks, staleText } from "@/lib/health";
 import { buildInsights } from "@/lib/insights";
 import { Money, Spark, setChartTheme, C, ChartTip, HBars, Skeleton, Stat, TxRow, axisProps, yFmt } from "./ui";
 
@@ -48,14 +54,20 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
   const nextTheme: Record<ThemeMode, ThemeMode> = { auto: "light", light: "dark", dark: "auto" };
   const themeLabel = { auto: "Tema automático", light: "Tema claro", dark: "Tema escuro" }[theme.mode];
   const [editTx, setEditTx] = useState<Transaction | null>(null);
+  const [metasPart, setMetasPart] = useState<MetasPart>("mes");
   const [checking, setChecking] = useState(false);
   const [benefitOpen, setBenefitOpen] = useState<false | string>(false);
 
   // contas ocultas ficam fora de todas as análises
   const view = useMemo<FinanceData | null>(
     () => (data ? buildView(data, settings) : data),
-    [data, settings.hiddenAccounts, settings.notes, settings.catOverride, settings.rules, settings.bills, settings.myNames, settings.benefitCards, settings.benefitTx], // eslint-disable-line
+    [data, settings.hiddenAccounts, settings.notes, settings.catOverride, settings.rules, settings.bills, settings.myNames, settings.benefitCards, settings.benefitTx, settings.plan, settings.reimb, settings.reimbRules, settings.reimbSkip, settings.myCats], // eslint-disable-line
   );
+  const stopped = useMemo(() => (view ? staleBanks(view) : []), [view]);
+  // o extrato só vai até 12 meses atrás: guarda os pagamentos do empréstimo e o fechamento de cada mês
+  useEffect(() => {
+    if (view && syncStatus !== "carregando" && keepRecords(view, settings) !== settings) setSettings((s) => keepRecords(view, s));
+  }, [view, settings, syncStatus, setSettings]);
   // cada aba entra no histórico (#aba): o gesto de voltar do celular volta para a aba anterior, não para o login
   const go = (t: Tab) => {
     if (t !== tab) history.pushState(history.state, "", `#${t}`);
@@ -74,6 +86,7 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
+  const loadedAt = useRef(0);
   const load = useCallback(async (force = false) => {
     setLoading(true);
     setError(null);
@@ -83,6 +96,7 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || "Erro ao carregar");
       setData(j);
+      loadedAt.current = Date.now();
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -107,6 +121,8 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
       try {
         const r = await fetch("/api/ping", { method: "POST" });
         if (r.status === 401) return void location.replace("/login");
+        // o app ficou aberto em segundo plano: busca os dados de novo em vez de mostrar os de ontem
+        if (loadedAt.current && Date.now() - loadedAt.current > 30 * 60_000) { loadedAt.current = Date.now(); void load(); }
       } catch { /* sem rede */ }
       setChecking(false);
     };
@@ -114,7 +130,7 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
     const id = setInterval(ping, 60_000);
     document.addEventListener("visibilitychange", ping);
     return () => { clearInterval(id); document.removeEventListener("visibilitychange", ping); };
-  }, []);
+  }, [load]);
 
   const sync = async () => {
     setToast("Pedindo atualização aos bancos…");
@@ -140,8 +156,8 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
             <h1>Minhas Finanças</h1>
             {data && (
               <p className="sync">
-                <i className={data.demo ? "dot demo" : "dot"} />
-                {data.demo ? "Dados de demonstração" : `Bancos: ${bankDate(data)}`}
+                <i className={data.demo ? "dot demo" : stopped.length ? "dot off" : "dot"} />
+                {data.demo ? "Dados de demonstração" : `Bancos ${bankDate(data)}`}
               </p>
             )}
           </div>
@@ -182,6 +198,16 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
       {!data && loading && <Skeleton />}
       {data && (
         <main>
+          {syncStatus === "erro" && (
+            <p className="card small save-warn" role="status">Suas últimas mudanças estão salvas neste aparelho e ainda não chegaram ao servidor. O app tenta de novo sozinho.</p>
+          )}
+          {stopped.length > 0 && (
+            <section className="card alert bad" role="alert">
+              <b>{staleText(stopped)}</b>
+              <p className="small">Os gastos de lá não estão entrando, então o app pode mostrar mais folga do que você tem. Abra o Meu Pluggy, atualize a conexão e depois toque em ↻ aqui.</p>
+              <div className="row-gap"><a className="chip on" href="https://passport.pluggy.ai/connections" target="_blank" rel="noopener noreferrer">Abrir o Meu Pluggy</a></div>
+            </section>
+          )}
           {data.warnings.length > 0 && (
             <details className="card warn">
               <summary>{data.warnings.length} aviso(s) da Pluggy</summary>
@@ -192,13 +218,13 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
               </ul>
             </details>
           )}
-          {view && tab === "resumo" && <Resumo data={view} settings={settings} onSync={sync} goPrev={() => go("previsao")} goInvest={() => go("invest")} goMetas={() => go("metas")} onBenefit={() => setBenefitOpen("")} />}
-          {view && tab === "metas" && <Metas data={view} settings={settings} setSettings={setSettings} />}
-          {view && tab === "gastos" && <Gastos data={view} settings={settings} openExtrato={openExtrato} openConfig={() => go("metas")} onEdit={setEditTx} onBenefit={(k?: string) => setBenefitOpen(k || "")} />}
-          {view && tab === "cartoes" && <Cartoes data={view} settings={settings} openConfig={() => go("config")} />}
-          {view && tab === "previsao" && <Previsao data={view} settings={settings} setSettings={setSettings} openConfig={() => go("config")} />}
+          {view && tab === "resumo" && <Resumo data={view} settings={settings} setSettings={setSettings} onSync={sync} goPrev={() => go("previsao")} goInvest={() => go("invest")} goMetas={() => go("metas")} goPlano={() => { setMetasPart("plano"); go("metas"); }} goFechamento={() => { setMetasPart("fechamento"); go("metas"); }} onBenefit={() => setBenefitOpen("")} />}
+          {view && tab === "metas" && <Metas key={metasPart} start={metasPart} data={view} settings={settings} setSettings={setSettings} />}
+          {view && tab === "gastos" && <Gastos data={view} settings={settings} setSettings={setSettings} openExtrato={openExtrato} openConfig={() => go("metas")} onEdit={setEditTx} onBenefit={(k?: string) => setBenefitOpen(k || "")} />}
+          {view && tab === "cartoes" && <Cartoes data={view} settings={settings} setSettings={setSettings} openConfig={() => go("config")} />}
+          {view && tab === "previsao" && <Previsao data={view} settings={settings} setSettings={setSettings} openConfig={() => go("config")} goCenarios={() => { setMetasPart("cenarios"); go("metas"); }} />}
           {view && tab === "invest" && <Invest data={view} />}
-          {view && tab === "extrato" && <Extrato data={view} settings={settings} initial={extratoFilter} onEdit={setEditTx} />}
+          {view && tab === "extrato" && <Extrato data={view} settings={settings} setSettings={setSettings} initial={extratoFilter} onEdit={setEditTx} />}
           {tab === "config" && <Config data={data} settings={settings} setSettings={setSettings} syncStatus={syncStatus} onClose={() => go("resumo")} onBenefit={() => setBenefitOpen("")} goMetas={() => go("metas")} />}
         </main>
       )}
@@ -208,8 +234,12 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
       {editTx && view && (
         <TxEditor
           tx={editTx}
+          data={view}
           accountName={view.accounts.find((a) => a.id === editTx.accountId)?.name}
+          isBank={view.accounts.find((a) => a.id === editTx.accountId)?.type === "BANK"}
           categories={[...new Set(view.transactions.map((t) => catPt(t.category)))]}
+          people={pixPeople(view)}
+          settings={settings}
           setSettings={setSettings}
           onClose={() => setEditTx(null)}
         />
@@ -217,7 +247,7 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
 
       <nav className="tabbar">
         {TABS.map((t) => (
-          <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => go(t.id)} aria-current={tab === t.id ? "page" : undefined}>
+          <button key={t.id} className={tab === t.id ? "on" : ""} onClick={() => { if (t.id === "metas" && tab !== "metas") setMetasPart("mes"); go(t.id); }} aria-current={tab === t.id ? "page" : undefined}>
             <span className="ti"><t.Icon size={21} /></span>
             <span className="tl">{t.label}</span>
           </button>
@@ -228,10 +258,11 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
 }
 
 // ---------------- RESUMO ----------------
-function Resumo({ data, settings, onSync, goPrev, goInvest, goMetas, onBenefit }: {
-  data: FinanceData; settings: Settings; onSync: () => void; goPrev: () => void; goInvest: () => void; goMetas: () => void; onBenefit: () => void;
+function Resumo({ data, settings, onSync, goPrev, goInvest, goMetas, goPlano, goFechamento, onBenefit, setSettings }: {
+  data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void; onSync: () => void; goPrev: () => void; goInvest: () => void; goMetas: () => void; goPlano: () => void; goFechamento: () => void; onBenefit: () => void;
 }) {
   const ins = useMemo(() => buildInsights(data, settings), [data, settings]);
+  const [allIns, setAllIns] = useState(false);
   const months = useMemo(() => lastMonths(12), []);
   const flow = useMemo(() => cashflow(data, months).map((r) => ({ ...r, tipLabel: monthLabel(r.month, true) })), [data, months]);
   const bal = useMemo(() => balanceHistory(data, months).map((r) => ({ ...r, tipLabel: monthLabel(r.month, true) })), [data, months]);
@@ -262,20 +293,28 @@ function Resumo({ data, settings, onSync, goPrev, goInvest, goMetas, onBenefit }
             <span className="muted small">Investido ›</span>
             <b>{brl(investido, true)}</b>
           </button>
-          <Stat label="Faturas" value={brl(-dividaCartao, true)} tone="neg" />
+          <Stat label="Cartões" value={brl(-dividaCartao, true)} tone="neg" />
         </div>
       </section>
+
+      <ClosingMini data={data} settings={settings} onOpen={goFechamento} />
+      <TripMini data={data} settings={settings} setSettings={setSettings} />
+      <ReceivableCard data={data} settings={settings} setSettings={setSettings} mini />
+      <PlanMini data={data} settings={settings} onOpen={goPlano} />
+      <BudgetCard data={data} settings={settings} />
+      <DuesCard data={data} settings={settings} />
 
       <section className="card">
         <h2>Pontos de atenção</h2>
         <ul className="ins">
-          {ins.insights.map((i, k) => (
+          {(allIns ? ins.insights : ins.insights.slice(0, 4)).map((i, k) => (
             <li key={k} className={i.level}>
               <span className="ins-ic">{{ bad: "⚠", warn: "▲", good: "✓", info: "•" }[i.level]}</span>
               <div><b>{i.title}</b><span className="muted xsmall">{i.text}</span></div>
             </li>
           ))}
         </ul>
+        {ins.insights.length > 4 && <button className="link ins-more" onClick={() => setAllIns((v) => !v)}>{allIns ? "mostrar menos" : `ver mais ${ins.insights.length - 4}`}</button>}
         <button className="btn full" onClick={goPrev}>Ver previsão dos próximos meses</button>
       </section>
 
@@ -460,11 +499,12 @@ function periodMonths(id: string) {
   return all.slice(13 - Number(id));
 }
 
-function Gastos({ data: all, settings, openExtrato, openConfig, onEdit, onBenefit }: {
-  data: FinanceData; settings: Settings; openExtrato: (f: { category?: string; months?: string[] }) => void; openConfig: () => void; onEdit: (t: Transaction) => void;
+function Gastos({ data: all, settings, setSettings, openExtrato, openConfig, onEdit, onBenefit }: {
+  data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void; openExtrato: (f: { category?: string; months?: string[] }) => void; openConfig: () => void; onEdit: (t: Transaction) => void;
   onBenefit: (placeKey?: string) => void;
 }) {
   const benefits = all.accounts.filter((a) => a.type === "BENEFIT");
+  const bulk = useBulk(all, settings, setSettings);
   const [period, setPeriod] = useState<string>("prev");
   const [acct, setAcct] = useState("all");
   const data = useMemo(() => {
@@ -490,13 +530,14 @@ function Gastos({ data: all, settings, openExtrato, openConfig, onEdit, onBenefi
     () =>
       selCat
         ? catData.transactions
-            .filter((t) => t.amount < 0 && !isInternal(t) && !isFuture(t) && set.has(monthKey(t.date)))
+            .filter((t) => isSpend(t) && set.has(monthKey(t.date)))
             .sort((a, b) => b.date.localeCompare(a.date))
         : [],
     [catData, set, selCat],
   );
   const chartRef = useRef<HTMLElement>(null);
   const total = cats.reduce((s, c) => s + c.total, 0);
+  const paidBack = useMemo(() => data.transactions.filter((t) => t.refund && t.category === REFUND_CAT && set.has(monthKey(t.date))).reduce((x, t) => x + t.amount, 0), [data, set]);
   const nMonths = months.length;
 
   // série mensal de gasto (total ou da categoria escolhida)
@@ -505,7 +546,7 @@ function Gastos({ data: all, settings, openExtrato, openConfig, onEdit, onBenefi
     const rows = months12.map((m) => ({ month: m, label: monthLabel(m), tipLabel: monthLabel(m, true), valor: 0 }));
     const idx = Object.fromEntries(months12.map((m, i) => [m, i]));
     for (const t of data.transactions) {
-      if (t.amount >= 0 || isInternal(t) || isFuture(t)) continue;
+      if (!isSpend(t)) continue;
       if (selCat && catPt(t.category) !== selCat) continue;
       const i = idx[monthKey(t.date)];
       if (i !== undefined) rows[i].valor += -t.amount;
@@ -517,7 +558,7 @@ function Gastos({ data: all, settings, openExtrato, openConfig, onEdit, onBenefi
     const names = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
     const sum = Array(7).fill(0);
     for (const t of catData.transactions) {
-      if (t.amount >= 0 || isInternal(t) || isFuture(t) || !set.has(monthKey(t.date))) continue;
+      if (!isSpend(t) || !set.has(monthKey(t.date))) continue;
       sum[new Date(t.date.slice(0, 10) + "T12:00:00").getDay()] += -t.amount;
     }
     // quantas vezes cada dia da semana aparece no período (até hoje)
@@ -587,9 +628,12 @@ function Gastos({ data: all, settings, openExtrato, openConfig, onEdit, onBenefi
 
       <section className="card hero">
         <span className="hero-k">Gasto total · {nMonths === 1 ? monthLabel(months[0], true) : `${monthLabel(months[0], true)} a ${monthLabel(months[nMonths - 1], true)}`}</span>
-        <Money v={total} className="hero-n" />
-        {nMonths > 1 && <span className="hero-sub">média de {brl(total / nMonths)} por mês</span>}
+        <Money v={total - paidBack} className="hero-n" />
+        {nMonths > 1 && <span className="hero-sub">média de {brl((total - paidBack) / nMonths)} por mês</span>}
+        {paidBack > 0 && <span className="hero-sub">já sem {brl(paidBack)} de reembolsos que voltaram</span>}
       </section>
+
+      <CatsCard data={all} settings={settings} setSettings={setSettings} />
 
       {selCat && (
         <div className="selbar" role="status">
@@ -639,13 +683,14 @@ function Gastos({ data: all, settings, openExtrato, openConfig, onEdit, onBenefi
         <section className="card card-sel">
           <div className="row-between">
             <h2>Gastos em {selCat}</h2>
-            <span className="muted xsmall">{catTxs.length} no período</span>
+            <span className="row-gap" style={{ marginTop: 0, alignItems: "center" }}><span className="muted xsmall">{catTxs.length} no período</span>{bulk.button}</span>
           </div>
           <div className="tx">
             {catTxs.slice(0, 15).map((t) => (
-              <TxRow key={t.id} t={t} accName={data.accounts.find((a) => a.id === t.accountId)?.name} onClick={() => onEdit(t)} />
+              <TxRow key={t.id} t={t} accName={data.accounts.find((a) => a.id === t.accountId)?.name} picked={bulk.has(t)} onClick={() => (bulk.selecting ? bulk.toggle(t) : onEdit(t))} />
             ))}
             {catTxs.length === 0 && <p className="muted small">Nenhum gasto nesta categoria no período.</p>}
+            {bulk.bar}
           </div>
           {catTxs.length > 15 && (
             <button className="btn full" onClick={() => openExtrato({ category: selCat, months })}>Ver todos os {catTxs.length} no extrato</button>
@@ -687,7 +732,40 @@ function Gastos({ data: all, settings, openExtrato, openConfig, onEdit, onBenefi
 }
 
 // ---------------- CARTÕES ----------------
-function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: Settings; openConfig: () => void }) {
+function ExternalCardBox({ x, settings, setSettings }: { x: ExternalCard; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void }) {
+  const next = addMonths(x.payments[0].month, 1);
+  const key = `${x.key}|${next}`;
+  const own = settings.billOverride?.[key];
+  return (
+    <section className="card">
+      <div className="row-between">
+        <div><h2>{x.name}</h2><span className="muted xsmall">não vem pela Pluggy</span></div>
+        <b className="big">{brl(own ?? x.average)}</b>
+      </div>
+      <p className="muted xsmall">
+        As compras deste cartão não chegam ao app, então o pagamento da fatura conta como gasto. {own === undefined ? `Para ${monthLabel(next, true)} a Previsão usa a média das últimas faturas.` : `Valor que você informou para ${monthLabel(next, true)}.`}
+      </p>
+      <div className="form">
+        <label className="field">Valor da fatura de {monthLabel(next, true)}
+          <input type="number" inputMode="decimal" placeholder={String(x.average)} value={own ?? ""} onChange={(e) => setSettings((s) => {
+            const o = { ...(s.billOverride || {}) };
+            if (e.target.value === "") delete o[key];
+            else o[key] = Number(e.target.value);
+            return { ...s, billOverride: o };
+          })} />
+        </label>
+      </div>
+      <ul className="list">
+        {x.payments.slice(0, 6).map((p) => (
+          <li key={p.date}><div><b>Paga em {p.date.split("-").reverse().join("/")}</b></div><b>{brl(p.amount)}</b></li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Cartoes({ data, settings, setSettings, openConfig }: { data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void; openConfig: () => void }) {
+  const externals = useMemo(() => externalCards(data), [data]);
   const cards = data.accounts.filter((a) => a.type === "CREDIT");
   const fc = useMemo(() => Object.fromEntries(cardForecast(data, settings, 4).map((f) => [f.account.id, f])), [data, settings]);
   const accs = accountMap(data.accounts);
@@ -725,9 +803,20 @@ function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: 
           <section key={c.id} className="card">
             <div className="row-between">
               <div><h2>{c.name}</h2><span className="muted xsmall">{c.institution}</span></div>
-              <b className="big">{brl(c.balance)}</b>
+              {(() => {
+                // o número grande é a fatura a pagar; o total usado do limite (com as parcelas futuras) fica na barra
+                const b = fc[c.id]?.bills.find((x) => x.known !== 0) || fc[c.id]?.bills[0];
+                if (!b) return <b className="big">{brl(c.balance)}</b>;
+                const v = b.overridden ? b.total : b.known;
+                return (
+                  <div className="right">
+                    <b className={`big ${v < 0 ? "pos" : ""}`}>{brl(v)}</b>
+                    <span className="muted xsmall">{v < 0 ? "crédito na fatura de" : "fatura de"} {monthLabel(b.dueKey)}</span>
+                  </div>
+                );
+              })()}
             </div>
-            <p className="muted xsmall">Saldo informado pelo banco · fecha dia {fc[c.id]?.cycle.closeDay} · vence dia {fc[c.id]?.cycle.dueDay} <button className="link" onClick={openConfig}>ajustar</button></p>
+            <p className="muted xsmall">Compras até dia {fc[c.id]?.cycle.closeDay} · vence dia {fc[c.id]?.cycle.dueDay}{fc[c.id]?.cycle.informed ? ` (pelo histórico das faturas; você informou dia ${fc[c.id]?.cycle.informed})` : ""} <button className="link" onClick={openConfig}>ajustar</button></p>
             {limit > 0 && (
               <>
                 <div className="meter" role="meter" aria-valuenow={Math.round(usedPct * 100)} aria-valuemin={0} aria-valuemax={100}>
@@ -744,9 +833,9 @@ function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: 
                 {fc[c.id].bills.slice(0, 3).map((bl) => (
                   <details key={bl.dueKey} className="cyc-bill">
                     <summary>
-                      <span>Vence {bl.dueDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" })} <span className="badge">{bl.status}</span></span>
+                      <span>Vence {bl.dueDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" })} <span className="badge">{bl.known < 0 ? "crédito" : bl.paid > 0 && bl.known === 0 ? "paga" : bl.status}</span></span>
                       <span className="right">
-                        <b>{brl(bl.overridden ? bl.total : bl.known)}</b>
+                        <b className={!bl.overridden && bl.known < 0 ? "pos" : ""}>{brl(bl.overridden ? bl.total : bl.known < 0 ? bl.known : bl.paid > 0 && bl.known === 0 ? bl.net : bl.known)}</b>
                         {!bl.overridden && bl.estimated > 0 && <span className="muted xsmall">prev. {brl(bl.total, true)}</span>}
                       </span>
                     </summary>
@@ -754,6 +843,8 @@ function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: 
                       Fecha {bl.closeDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" })} · lançado {brl(bl.posted)}
                       {bl.installments > 0 && ` · parcelas a lançar ${brl(bl.installments)}`}
                       {bl.paidEarly > 0 && ` · já pago antecipado ${brl(bl.paidEarly)}`}
+                      {bl.credit > 0 && ` · crédito da fatura anterior ${brl(bl.credit)}`}
+                      {bl.known < 0 && " · nada a pagar, o crédito abate da próxima"}
                       {bl.estimated > 0 && ` · estimativa de novos gastos ${brl(bl.estimated)} (só na previsão)`}
                       {bl.overridden && " · valor informado por você na Previsão"}
                     </p>
@@ -773,6 +864,8 @@ function Cartoes({ data, settings, openConfig }: { data: FinanceData; settings: 
           </section>
         );
       })}
+
+      {externals.map((x) => <ExternalCardBox key={x.key} x={x} settings={settings} setSettings={setSettings} />)}
 
       {billsChart.length > 0 && (
         <section className="card">
@@ -895,8 +988,8 @@ function Invest({ data }: { data: FinanceData }) {
 }
 
 // ---------------- EXTRATO ----------------
-function Extrato({ data, settings, initial, onEdit }: {
-  data: FinanceData; settings: Settings; initial: { category?: string; months?: string[] }; onEdit: (t: Transaction) => void;
+function Extrato({ data, settings, setSettings, initial, onEdit }: {
+  data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void; initial: { category?: string; months?: string[] }; onEdit: (t: Transaction) => void;
 }) {
   const [mode, setMode] = useState<"cal" | "list">(initial.category ? "list" : "cal");
   const [q, setQ] = useState("");
@@ -906,6 +999,8 @@ function Extrato({ data, settings, initial, onEdit }: {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [onlyNotes, setOnlyNotes] = useState(false);
+  const [future, setFuture] = useState(false);
+  const bulk = useBulk(data, settings, setSettings);
   const [hideInternal, setHideInternal] = useState(true);
   const [limit, setLimit] = useState(100);
   const accs = accountMap(data.accounts);
@@ -928,10 +1023,11 @@ function Extrato({ data, settings, initial, onEdit }: {
           (!monthSet || monthSet.has(monthKey(t.date))) &&
           (!hideInternal || !isInternal(t)) &&
           (!onlyNotes || Boolean(t.note)) &&
+          (future || Boolean(month) || !isFuture(t)) &&
           (!qq || t.description.toLowerCase().includes(qq) || (t.merchant || "").toLowerCase().includes(qq) || (t.note || "").toLowerCase().includes(qq));
       })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [data, q, acc, cat, month, from, to, hideInternal, onlyNotes, monthSet]);
+  }, [data, q, acc, cat, month, from, to, hideInternal, onlyNotes, monthSet, future]);
 
   const totIn = list.reduce((s, t) => s + (t.amount > 0 ? t.amount : 0), 0);
   const totOut = list.reduce((s, t) => s + (t.amount < 0 ? -t.amount : 0), 0);
@@ -963,7 +1059,7 @@ function Extrato({ data, settings, initial, onEdit }: {
         <Calendario data={data} settings={settings} onEdit={onEdit} />
       ) : (
         <>
-          <section className="card filters">
+          <section className={`card filters ${bulk.selecting ? "loose" : ""}`}>
             <input type="search" placeholder="Buscar descrição, loja ou observação…" value={q} onChange={(e) => setQ(e.target.value)} />
             <div className="grid2">
               <select value={acc} onChange={(e) => setAcc(e.target.value)}>
@@ -988,6 +1084,7 @@ function Extrato({ data, settings, initial, onEdit }: {
               <div className="checks">
                 <label className="check"><input type="checkbox" checked={hideInternal} onChange={(e) => setHideInternal(e.target.checked)} /> Ocultar transf. internas</label>
                 <label className="check"><input type="checkbox" checked={onlyNotes} onChange={(e) => setOnlyNotes(e.target.checked)} /> Só com observação</label>
+                <label className="check"><input type="checkbox" checked={future} onChange={(e) => setFuture(e.target.checked)} /> Mostrar parcelas futuras</label>
               </div>
             </div>
             <div className="row-between small">
@@ -997,15 +1094,16 @@ function Extrato({ data, settings, initial, onEdit }: {
           </section>
 
           <section className="card tx">
-            <p className="muted xsmall">Toque numa transação para anotar ou trocar a categoria.</p>
+            <div className="row-between"><p className="muted xsmall" style={{ margin: 0 }}>{bulk.selecting ? "Toque nos gastos para marcar." : "Toque num gasto para abrir, ou selecione vários."}</p>{bulk.button}</div>
             {groups.length === 0 && <p className="muted small">Nada encontrado.</p>}
             {groups.map(([d, txs]) => (
               <div key={d}>
                 <div className="tx-day">{new Date(d + "T12:00:00").toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "short", year: "numeric" })}</div>
-                {txs.map((t) => <TxRow key={t.id} t={t} accName={accs[t.accountId]?.name} onClick={() => onEdit(t)} />)}
+                {txs.map((t) => <TxRow key={t.id} t={t} accName={accs[t.accountId]?.name} picked={bulk.has(t)} onClick={() => (bulk.selecting ? bulk.toggle(t) : onEdit(t))} />)}
               </div>
             ))}
             {list.length > limit && <button className="btn full" onClick={() => setLimit(limit + 200)}>Mostrar mais</button>}
+            {bulk.bar}
           </section>
         </>
       )}
@@ -1018,5 +1116,5 @@ function Extrato({ data, settings, initial, onEdit }: {
 function bankDate(d: FinanceData) {
   const ds = d.items.map((i) => i.lastUpdatedAt).filter(Boolean).map((x) => new Date(x!).getTime());
   const t = ds.length ? Math.min(...ds) : new Date(d.fetchedAt).getTime();
-  return new Date(t).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+  return new Date(t).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "");
 }

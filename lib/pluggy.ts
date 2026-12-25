@@ -99,8 +99,17 @@ function isSelfTransfer(t: any, amount: number, ownDocs: Set<string>, ownNames: 
   if (doc && ownDocs.has(doc)) return true;
   // mesmo CPF mascarado (ex.: ***.123.456-**): compara os dígitos do meio
   if (doc && doc.length >= 6) for (const d of ownDocs) if (d.length === 11 && d.includes(doc)) return true;
+  // o CPF veio e não é o seu: é outra pessoa, ainda que o nome seja quase igual (pai, filho)
+  if (doc.length >= 6 && ownDocs.size) return false;
   const name = normName(other.name);
   return Boolean(name && ownNames.has(name));
+}
+
+/** O CPF/CNPJ de quem pagou/recebeu veio preenchido e não é o seu? */
+function isSomeoneElse(t: any, amount: number, ownDocs: Set<string>, ownNames: Set<string>) {
+  const other = amount < 0 ? t.paymentData?.receiver : t.paymentData?.payer;
+  const doc = digits(other?.documentNumber?.value ?? other?.documentNumber);
+  return doc.length >= 6 && ownDocs.size > 0 && !isSelfTransfer(t, amount, ownDocs, ownNames);
 }
 
 /** Campos da Pluggy úteis para diagnóstico; CPF/CNPJ mascarados. */
@@ -221,7 +230,7 @@ export async function loadFinanceData(force = false, includeRaw = false): Promis
               amount,
               ...(type === "BANK" && isSelfTransfer(t, amount, ownDocs, ownNames)
                 ? { internal: true, internalReason: "PIX/TED com o seu próprio CPF ou nome" }
-                : {}),
+                : type === "BANK" && isSomeoneElse(t, amount, ownDocs, ownNames) ? { notSelf: true } : {}),
               raw: includeRaw ? rawSubset(t, ownDocs, ownNames) : undefined,
               counterpart: other?.name || undefined,
               billId: meta.billId || undefined,

@@ -1,6 +1,9 @@
 import type { Account, FinanceData, Transaction } from "./types";
 import type { Settings } from "./settings";
-import { brl, isFuture, isInternal, monthKey } from "./analytics";
+import { EXT_CARD_CAT } from "./categorize";
+import { eventLeft, planEvents } from "./cats";
+import { eventIn, homeCosts, monthlyIn, payersOf, up, isCondo, payoffOf, salaryIn, settled } from "./debt";
+import { REFUND_CAT, brl, incomeMonth, isFuture, isInternal, monthKey } from "./analytics";
 
 // ---------- datas ----------
 export function addMonths(key: string, n: number) {
@@ -29,6 +32,8 @@ export interface Cycle {
   closeDay: number;
   dueDay: number;
   source: "config" | "banco" | "histórico" | "padrão";
+  /** dia que você informou, quando o histórico das faturas mostrou outro */
+  informed?: number;
 }
 
 /** Dia do mês de uma data da Pluggy, sem erro de fuso (as datas vêm em UTC). */
@@ -38,47 +43,26 @@ export const txDate = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00`);
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 
 /**
- * Descobre o dia de fechamento pelo histórico: em cada fatura antiga, a última compra
- * que entrou nela mostra até que dia aquela fatura ficou aberta.
+ * Descobre o último dia de compras de cada fatura pelo histórico: testa todos os dias do mês e fica
+ * com o que mais acerta em que fatura cada compra antiga realmente caiu (a Pluggy informa isso
+ * para as faturas fechadas).
  */
 function learnCycle(a: Account, data?: FinanceData) {
   if (!data) return {};
-  const bills = data.bills.filter((b) => b.accountId === a.id).sort((x, y) => x.dueDate.localeCompare(y.dueDate));
-  const dueDays: number[] = [];
-  const offsets: number[] = []; // dias entre o fechamento e o vencimento
-  const exact: number[] = []; // quando deu para ver a abertura da fatura seguinte
-  const day = (iso: string) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 864e5;
-  const dates = (id: string, all: boolean) =>
-    data.transactions
-      .filter((t) => t.billId === id && t.amount < 0 && (all || !(t.installmentNumber && t.installmentNumber > 1)))
-      .map((t) => t.date.slice(0, 10))
-      .sort();
-  for (let i = 0; i < bills.length; i++) {
-    const b = bills[i];
-    dueDays.push(dayOfIso(b.dueDate));
-    const ds = dates(b.id, false);
-    if (ds.length < 3) continue;
-    const last = day(ds[ds.length - 1]);
-    let close = last;
-    let isExact = false;
-    // a primeira compra da fatura seguinte mostra quando ela abriu (fechamento = véspera),
-    // o que corrige faturas em que ninguém comprou nos últimos dias do ciclo
-    const next = bills[i + 1] ? dates(bills[i + 1].id, true) : [];
-    if (next.length) {
-      const first = day(next[0]);
-      if (first > last && first - last <= 6) { close = first - 1; isExact = true; }
-    }
-    const off = day(b.dueDate.slice(0, 10)) - close;
-    if (off > 0 && off < 20) (isExact ? exact : offsets).push(off);
-  }
-  const dueDay = dueDays.length >= 2 ? median(dueDays) : undefined;
-  let closeDay: number | undefined;
-  const use = exact.length >= 2 ? exact : [...exact, ...offsets];
-  if (dueDay && use.length >= 2) {
-    closeDay = dueDay - Math.round(median(use));
-    if (closeDay < 1) closeDay += 30;
-  }
-  return { closeDay, dueDay };
+  const bills = data.bills.filter((b) => b.accountId === a.id).sort((x, y) => y.dueDate.localeCompare(x.dueDate)).slice(0, 8);
+  const dueDay = bills.length >= 2 ? median(bills.map((b) => dayOfIso(b.dueDate))) : undefined;
+  if (!dueDay) return {};
+  const due = new Map(bills.map((b) => [b.id, b.dueDate.slice(0, 7)]));
+  const sample = data.transactions.filter(
+    (t) => t.accountId === a.id && t.amount < 0 && t.billId && due.has(t.billId) && !(t.installmentNumber && t.installmentNumber > 1),
+  );
+  const errors = (closeDay: number) =>
+    sample.filter((t) => dueMonthFor(txDate(t.date), { closeDay, dueDay, source: "histórico" }) !== due.get(t.billId!)).length;
+  if (sample.length < 15) return { dueDay };
+  const scores = Array.from({ length: 31 }, (_, k) => ({ day: k + 1, e: errors(k + 1) }));
+  const best = Math.min(...scores.map((x) => x.e));
+  const tied = scores.filter((x) => x.e === best).map((x) => x.day);
+  return { dueDay, closeDay: tied[Math.floor(tied.length / 2)], errors, best };
 }
 
 export function cardCycle(a: Account, s: Settings, data?: FinanceData): Cycle {
@@ -87,6 +71,9 @@ export function cardCycle(a: Account, s: Settings, data?: FinanceData): Cycle {
   const bankDue = a.balanceDueDate ? dayOfIso(a.balanceDueDate) : undefined;
   const learned = learnCycle(a, data);
   const dueDay = cfg.dueDay ?? bankDue ?? learned.dueDay ?? (bankClose ? ((bankClose + 6) % 28) + 1 : 10);
+  // o dia informado vale, a não ser que o histórico das suas faturas mostre claramente outro
+  const contradicted = Boolean(cfg.closeDay && learned.errors && learned.errors(cfg.closeDay) > learned.best + 5);
+  if (contradicted) return { closeDay: learned.closeDay!, dueDay, source: "histórico", informed: cfg.closeDay };
   const closeDay = cfg.closeDay ?? bankClose ?? learned.closeDay ?? (dueDay > 7 ? dueDay - 7 : dueDay + 21);
   const source = cfg.closeDay || cfg.dueDay ? "config" : bankClose ? "banco" : learned.closeDay ? "histórico" : bankDue ? "banco" : "padrão";
   return { closeDay, dueDay, source };
@@ -165,7 +152,10 @@ export interface CardBill {
   installments: number; // parcelas previstas ainda não lançadas
   estimated: number; // estimativa de gastos que ainda vão entrar
   paidEarly: number; // pagamentos antecipados desta fatura (já saíram da conta)
-  known: number; // o que ainda falta pagar: lançado + parcelas − antecipado
+  net: number; // total da fatura, antes dos pagamentos feitos depois do fechamento
+  credit: number; // crédito que sobrou da fatura anterior (estorno maior que as compras)
+  paid: number; // quanto já foi pago depois do fechamento
+  known: number; // o que ainda falta pagar (negativo = crédito a seu favor)
   total: number; // valor usado na previsão
   overridden: boolean; // valor informado por você
   status: "fechada" | "aberta" | "futura";
@@ -203,20 +193,12 @@ export function cardForecast(data: FinanceData, s: Settings, months = 6): CardFo
       const billDue = new Map(data.bills.filter((b) => b.accountId === a.id).map((b) => [b.id, b.dueDate.slice(0, 7)]));
       const { out, groups } = assignCardTx(txs, cycle, billDue);
 
-      // pagamentos antecipados: créditos de pagamento feitos depois do vencimento da fatura
-      // anterior (o pagamento da fatura fechada acontece até o vencimento e não conta aqui)
-      const paidEarly = new Map<string, number>();
-      const allTx = data.transactions.filter((t) => t.accountId === a.id && t.amount > 0 && isInternal(t) && !isFuture(t));
-      for (const t of allTx) {
-        const d = txDate(t.date);
-        const k = dueMonthFor(d, cycle);
-        const prevDue = dueDateFor(addMonths(k, -1), cycle);
-        const early = /ANTECIPAD/i.test(t.description) || d.getTime() > prevDue.getTime() + 2 * 864e5;
-        if (!early) continue;
-        const prevOfficial = data.bills.find((b) => b.accountId === a.id && b.dueDate.slice(0, 7) === addMonths(k, -1));
-        if (prevOfficial && Math.abs(prevOfficial.totalAmount - t.amount) < 1 && !/ANTECIPAD/i.test(t.description)) continue;
-        paidEarly.set(k, (paidEarly.get(k) || 0) + t.amount);
-      }
+      // pagamentos que entraram no cartão, por data
+      const payments = data.transactions
+        .filter((t) => t.accountId === a.id && t.amount > 0 && isInternal(t) && !isFuture(t))
+        .map((t) => ({ at: txDate(t.date).getTime(), v: t.amount }));
+      const paidBetween = (from: Date, to: Date) => payments.filter((p) => p.at > from.getTime() && p.at <= to.getTime()).reduce((x, p) => x + p.v, 0);
+      const officialOf = (k: string) => data.bills.find((b) => b.accountId === a.id && b.dueDate.slice(0, 7) === k);
 
       // primeira fatura ainda não vencida
       let first = dueMonthFor(today, cycle);
@@ -234,7 +216,7 @@ export function cardForecast(data: FinanceData, s: Settings, months = 6): CardFo
       const openKey = dueMonthFor(today, cycle);
       const closedKeys = [1, 2, 3].map((i) => addMonths(openKey, -i)).filter((k) => k !== first || closeDateFor(k, cycle) < today);
       const sums = closedKeys
-        .map((k) => (byDue.get(k) || []).filter((t) => !t.totalInstallments || t.totalInstallments < 2).reduce((s, t) => s - t.amount, 0))
+        .map((k) => (byDue.get(k) || []).filter((t) => !t.refund && !t.reimb && !t.apart && (!t.totalInstallments || t.totalInstallments < 2)).reduce((s, t) => s - t.amount, 0))
         .filter((v) => v > 0);
       const detected = sums.length ? sums.reduce((x, y) => x + y, 0) / sums.length : 0;
       const avgVariable = s.cardAvgOverride?.[a.id] ?? detected;
@@ -263,11 +245,27 @@ export function cardForecast(data: FinanceData, s: Settings, months = 6): CardFo
         }
         if (bankSendsFuture) {
           // o banco já manda as parcelas futuras: são elas que faltam
-          for (const t of g.filter((t) => isFuture(t))) {
+          const fut = g.filter((t) => isFuture(t));
+          for (const t of fut) {
             const k = out.get(t.id)!;
             plan.byDue[k] = (plan.byDue[k] || 0) + Math.abs(t.amount);
             plan.remaining++;
             plan.totalLeft += Math.abs(t.amount);
+          }
+          // às vezes falta uma parcela no meio da lista do banco (vem a 8ª e a 10ª, sem a 9ª): completa
+          if (fut.length) {
+            const have = new Set(g.map((t) => t.installmentNumber!));
+            const ref = fut.reduce((a, b) => (b.installmentNumber! < a.installmentNumber! ? b : a));
+            const lastPosted = Math.max(0, ...g.filter((t) => !isFuture(t)).map((t) => t.installmentNumber!));
+            for (let n = lastPosted + 1; n <= N; n++) {
+              if (have.has(n)) continue;
+              const k = addMonths(out.get(ref.id)!, n - ref.installmentNumber!);
+              if (k < first) continue;
+              futureInst.set(k, (futureInst.get(k) || 0) + value);
+              plan.byDue[k] = (plan.byDue[k] || 0) + value;
+              plan.remaining++;
+              plan.totalLeft += value;
+            }
           }
         } else {
           // sem parcelas futuras do banco: projeta a partir da última, se ela for recente
@@ -293,10 +291,8 @@ export function cardForecast(data: FinanceData, s: Settings, months = 6): CardFo
         const closeDate = closeDateFor(dueKey, cycle);
         const prevClose = closeDateFor(addMonths(dueKey, -1), cycle);
         const list = byDue.get(dueKey) || [];
-        let posted = list.reduce((s, t) => s - t.amount, 0);
-        // fatura já fechada: usa o valor oficial que o banco informou, quando existe
-        const official = data.bills.find((b) => b.accountId === a.id && b.dueDate.slice(0, 7) === dueKey);
-        if (official && closeDate < today && official.totalAmount > 0) posted = official.totalAmount;
+        const posted = list.reduce((s, t) => s - t.amount, 0);
+        const official = closeDate < today ? officialOf(dueKey) : undefined;
         const installments = futureInst.get(dueKey) || 0;
         let status: CardBill["status"];
         let estimated = 0;
@@ -311,11 +307,19 @@ export function cardForecast(data: FinanceData, s: Settings, months = 6): CardFo
           estimated = avgVariable;
         }
         if (s.includeCardEstimate === false || s.forecastMode !== "completa") estimated = 0;
-        const early = status === "fechada" ? 0 : Math.min(paidEarly.get(dueKey) || 0, Math.max(0, posted) + installments);
-        const known = Math.max(0, posted) + installments - early;
+        // Quanto a fatura anterior cobrou. O que foi pago além disso desde que ela fechou é antecipação
+        // desta; se ela fechou negativa (estorno), o crédito passa para esta.
+        const before = i > 0 ? bills[i - 1].net : officialOf(addMonths(dueKey, -1))?.totalAmount;
+        const paidIn = paidBetween(prevClose, closeDate < today ? closeDate : today);
+        const credit = before !== undefined ? Math.max(0, -before) : 0;
+        const paidEarly = before !== undefined ? Math.max(0, paidIn - Math.max(0, before)) : 0;
+        // fatura fechada: vale o total do banco, que já desconta antecipações e estornos
+        const net = official ? official.totalAmount : posted + installments - paidEarly - credit;
+        const paid = status === "fechada" ? Math.min(Math.max(0, net), paidBetween(closeDate, today)) : 0;
+        const known = Math.abs(net - paid) < 0.05 ? 0 : net - paid;
         const ov = s.billOverride?.[`${a.id}|${dueKey}`];
         bills.push({
-          dueKey, dueDate: dueDateFor(dueKey, cycle), closeDate, posted: Math.max(0, posted), installments, paidEarly: early, estimated, known,
+          dueKey, dueDate: dueDateFor(dueKey, cycle), closeDate, posted, installments, paidEarly, credit, paid, net, estimated, known,
           total: ov ?? known + estimated, overridden: ov !== undefined, status, txs: list.sort((x, y) => y.date.localeCompare(x.date)),
         });
       }
@@ -360,7 +364,9 @@ export function detectRecurring(data: FinanceData): Recurring[] {
   const credit = new Set(data.accounts.filter((a) => a.type === "CREDIT").map((a) => a.id));
   const map = new Map<string, { tx: Transaction[]; byMonth: Record<string, number> }>();
   for (const t of data.transactions) {
-    if (isInternal(t) || isFuture(t) || (t.totalInstallments && t.totalInstallments > 1)) continue;
+    // fatura de cartão de fora já é prevista à parte: aqui contaria em dobro quando o valor ficasse parecido
+    if (isInternal(t) || isFuture(t) || t.category === REFUND_CAT || t.category === EXT_CARD_CAT || t.loan || (t.totalInstallments && t.totalInstallments > 1)) continue;
+    if (t.category === "Taxes" && t.amount <= -150) continue; // IPVA parcelado tem fim: quem prevê é o cartão Carro
     const n = norm(t.merchant || t.description);
     if (!n) continue;
     const key = `${t.amount > 0 ? "+" : "-"}${n}`;
@@ -381,6 +387,7 @@ export function detectRecurring(data: FinanceData): Recurring[] {
     // muitas ocorrências por mês = gasto frequente, não conta fixa
     const perMonth = e.tx.filter((t) => last4.includes(monthKey(t.date))).length / vals.length;
     if (perMonth > 2.5) continue;
+    if (key.startsWith("+") && median < 20) continue; // centavos de rendimento não são renda recorrente
     const days = e.tx.map((t) => dayOfIso(t.date)).sort((a, b) => a - b);
     const recent = last4.slice(0, 3).filter((m) => e.byMonth[m]).map((m) => e.byMonth[m]);
     const amount = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : median;
@@ -409,6 +416,87 @@ function purchaseRange(txs: Transaction[]) {
   return ds[0] === ds[ds.length - 1] ? f(ds[0]) : `${f(ds[0])} a ${f(ds[ds.length - 1])}`;
 }
 
+/** Primeira palavra "de verdade" de um nome, para reconhecer a mesma loja escrita de jeitos diferentes. */
+const firstWord = (n: string) => norm(cleanName(n)).split(" ").find((w) => w.length >= 4) || "";
+
+/** Conta fixa cobrada no cartão: devolve o cartão em que ela apareceu nos últimos 4 meses. */
+export function billCard(b: { name: string; amount: number }, data: FinanceData): string | undefined {
+  const word = firstWord(b.name);
+  if (!word) return undefined;
+  const credit = new Set(data.accounts.filter((a) => a.type === "CREDIT").map((a) => a.id));
+  const since = addMonths(keyOf(new Date()), -4);
+  const seen = data.transactions.filter(
+    (t) => t.amount < 0 && !isFuture(t) && monthKey(t.date) >= since && firstWord(t.merchant || t.description) === word && Math.abs(-t.amount - b.amount) <= b.amount * 0.2,
+  );
+  const cards = seen.filter((t) => credit.has(t.accountId));
+  return seen.length >= 2 && cards.length === seen.length ? cards[cards.length - 1].accountId : undefined;
+}
+
+export interface ExternalCard {
+  key: string;
+  name: string;
+  payments: { date: string; month: string; amount: number }[]; // mais recente primeiro
+  average: number;
+  match: string[]; // como o pagamento aparece no extrato
+}
+
+/** Cartões que você paga mas que não vêm pela Pluggy (descobertos pelos pagamentos de fatura). */
+export function externalCards(data: FinanceData): ExternalCard[] {
+  const map = new Map<string, ExternalCard>();
+  for (const t of data.transactions) {
+    if (t.category !== EXT_CARD_CAT || t.amount >= 0 || isFuture(t)) continue;
+    const payee = cleanName(t.merchant || t.description);
+    const porto = /PORTO/i.test(`${payee} ${t.description}`);
+    const key = `ext:${porto ? "porto" : norm(payee)}`;
+    if (!map.has(key)) map.set(key, { key, name: porto ? "Porto Seguro" : payee, payments: [], average: 0, match: [] });
+    map.get(key)!.payments.push({ date: t.date.slice(0, 10), month: monthKey(t.date), amount: -t.amount });
+    map.get(key)!.match.push(norm(t.merchant || t.description));
+  }
+  for (const c of map.values()) {
+    c.payments.sort((a, b) => b.date.localeCompare(a.date));
+    const last = c.payments.slice(0, 3);
+    c.average = Math.round((last.reduce((x, p) => x + p.amount, 0) / last.length) * 100) / 100;
+  }
+  // parou de pagar há mais de 3 meses: não entra mais
+  const since = addMonths(keyOf(new Date()), -3);
+  return [...map.values()].filter((c) => c.payments[0].month >= since && c.average >= 20);
+}
+
+/** Contas fixas cujo último pagamento veio com valor diferente do cadastrado. */
+export function outdatedBills(data: FinanceData, s: Settings) {
+  return s.bills
+    .filter((b) => b.repeat === "monthly" && b.matchKey)
+    .map((b) => {
+      const last = data.transactions
+        .filter((t) => t.amount < 0 && !isFuture(t) && norm(t.merchant || t.description) === b.matchKey)
+        .sort((x, y) => y.date.localeCompare(x.date))[0];
+      // conta dividida com alguém: vale o valor cheio da cobrança, não só a sua parte
+      return last ? { bill: b, last: -(last.whole ?? last.amount), date: last.date.slice(0, 10) } : null;
+    })
+    .filter((x): x is { bill: Settings["bills"][number]; last: number; date: string } => Boolean(x && Math.abs(x.last - x.bill.amount) >= 1));
+}
+
+/** Quanto vai para cada dívida do plano no mês (parcela + entradas reservadas para ela), até quitar. */
+function planPayments(data: FinanceData, s: Settings, month: string) {
+  const plan = s.plan;
+  if (!plan?.debts?.length) return [];
+  const cur = keyOf(new Date());
+  const debts = plan.debts.map((d) => ({ d, p: payoffOf(d, data, cur) }));
+  const lefts = debts.map((x) => x.p.left);
+  let out: { name: string; value: number }[] = [];
+  for (let k = cur; k <= month; k = addMonths(k, 1)) {
+    let extra = plan.events.filter((e) => e.kind === "entrada" && e.toDebt && eventIn(e, k)).reduce((x, e) => x + e.amount, 0);
+    out = [];
+    debts.forEach(({ d, p }, i) => {
+      const pay = Math.min(lefts[i], (p.takesExtra ? extra : 0) + p.pay(k));
+      if (p.takesExtra) extra = Math.max(0, extra - pay);
+      lefts[i] -= pay;
+      if (pay > 0.01) out.push({ name: d.name, value: pay });
+    });
+  }
+  return out;
+}
+
 // ---------- previsão de caixa ----------
 export interface ForecastRow {
   month: string;
@@ -420,10 +508,53 @@ export interface ForecastRow {
   saidas: number;
   resultado: number;
   saldoFinal: number;
-  detail: { label: string; value: number; kind: "entrada" | "fixa" | "cartao" | "manual" | "variavel" | "paga"; sub?: string }[];
+  detail: { label: string; value: number; kind: "entrada" | "fixa" | "cartao" | "manual" | "variavel" | "paga"; sub?: string; date?: string }[];
 }
 
-export function cashForecast(data: FinanceData, s: Settings) {
+/**
+ * Quanto você costuma comprar parcelado por mês (valor cheio das compras) e em quantas vezes.
+ * Últimos 6 meses fechados, sem compras excepcionais, reembolsáveis ou estornadas.
+ */
+export function newInstallments(data: FinanceData) {
+  const cur = keyOf(startOfToday());
+  const first = data.transactions.reduce((x, t) => (t.date < x ? t.date : x), "9999").slice(0, 7);
+  const months = [1, 2, 3, 4, 5, 6].map((i) => addMonths(cur, -i)).filter((m) => m > first);
+  if (!months.length) return { value: 0, n: 1 };
+  const credit = new Set(data.accounts.filter((a) => a.type === "CREDIT").map((a) => a.id));
+  const seen = new Map<string, { total: number; n: number; name: string }>();
+  const undone: Record<string, number> = {};
+  for (const t of data.transactions) {
+    if (!credit.has(t.accountId)) continue;
+    if (t.refund && !t.settles) { const k = descKey(t.description); undone[k] = (undone[k] || 0) + t.amount; }
+    if (t.amount >= 0 || t.reimb || t.apart || (t.totalInstallments || 0) < 2) continue;
+    const m = t.purchaseDate ? t.purchaseDate.slice(0, 7) : addMonths(t.date.slice(0, 7), 1 - (t.installmentNumber || 1));
+    const total = -t.amount * t.totalInstallments!;
+    if (!months.includes(m) || total >= 3000) continue;
+    const k = installmentKey(t);
+    if (!seen.has(k)) seen.set(k, { total, n: t.totalInstallments!, name: descKey(t.description) });
+  }
+  let sum = 0;
+  let weight = 0;
+  for (const x of seen.values()) {
+    const back = Math.min(x.total, undone[x.name] || 0);
+    if (back > 0) undone[x.name] -= back;
+    sum += x.total - back;
+    weight += (x.total - back) * x.n;
+  }
+  return { value: Math.round(sum / months.length / 10) * 10, n: sum > 0 ? Math.max(1, Math.round((weight / sum) * 10) / 10) : 1 };
+}
+/** Quanto dessas compras novas pesa no mês i (0 = mês atual): compra no mês que vem, primeira parcela no seguinte. */
+export const instFlow = (x: { value: number; n: number }, i: number) => (i < 2 ? 0 : (x.value / x.n) * Math.min(x.n, i - 1));
+
+/** Quando deve voltar: no mês que você escolheu; sem escolha, no mês seguinte ao gasto; se atrasou, no mês atual (ou no próximo, depois do dia 20). */
+export function receivableDue(r: { date: string; month?: string }, now = new Date()) {
+  const cur = keyOf(now);
+  const m = r.month || addMonths(r.date.slice(0, 7), 1);
+  if (r.month === cur) return cur;
+  return m > cur ? m : now.getDate() <= 20 ? cur : addMonths(cur, 1);
+}
+
+export function cashForecast(data: FinanceData, s: Settings, payers = payersOf(s.plan)) {
   const today = startOfToday();
   const cur = keyOf(today);
   const N = s.forecastMonths || 6;
@@ -432,60 +563,96 @@ export function cashForecast(data: FinanceData, s: Settings) {
   const cards = cardForecast(data, s, N + 1);
   const banks = data.accounts.filter((a) => a.type === "BANK");
   const bankIds = new Set(banks.map((a) => a.id));
-  const startBalance = banks.reduce((x, a) => x + a.balance, 0);
+  const inAccounts = banks.reduce((x, a) => x + a.balance, 0);
+  const savings = data.investments.reduce((x, i) => x + i.balance, 0);
+  const startBalance = inAccounts;
 
   // gastos variáveis da conta (pix, saques, débitos avulsos): média dos últimos 3 meses
   const recKeys = new Set(rec.map((r) => r.key));
   const last3 = [1, 2, 3].map((i) => addMonths(cur, -i));
+  // contas que você cadastrou já entram com o próprio valor
+  const billKeys = new Set(s.bills.map((b) => b.matchKey).filter(Boolean));
+  const billWords = new Set(s.bills.map((b) => firstWord(b.name)).filter(Boolean));
   let varSum = 0;
   for (const t of data.transactions) {
     if (!bankIds.has(t.accountId) || t.amount >= 0 || isInternal(t) || isFuture(t)) continue;
-    if (!last3.includes(monthKey(t.date))) continue;
+    if (!last3.includes(monthKey(t.date)) || t.reimb || t.apart) continue;
     if (recKeys.has(`-${norm(t.merchant || t.description)}`)) continue;
+    if (billKeys.has(norm(t.merchant || t.description)) || billWords.has(firstWord(t.merchant || t.description))) continue;
+    if (t.category === EXT_CARD_CAT || t.loan || t.amount <= -3000 || (t.category === "Taxes" && t.amount < -150)) continue; // fatura de fora, dívida e compras excepcionais
     varSum += -t.amount;
   }
   const monthsWithData = last3.filter((m) => data.transactions.some((t) => monthKey(t.date) === m)).length || 1;
   const full = s.forecastMode === "completa";
   const varAvg = s.bankVarOverride ?? (full ? varSum / monthsWithData : 0);
+  // o que volta de quem você marcou como reembolso: o gasto adiantado está na média do cartão, então desconta aqui
+  const backAvg = s.refundOverride ?? (full ? data.transactions.filter((t) => t.refund && !t.settles && t.category === REFUND_CAT && bankIds.has(t.accountId) && last3.includes(monthKey(t.date))).reduce((x, t) => x + t.amount, 0) / monthsWithData : 0);
+  const backNow = data.transactions.filter((t) => t.refund && t.category === REFUND_CAT && monthKey(t.date) === cur).reduce((x, t) => x + t.amount, 0);
+  // reembolso não pinga todo dia: vem em um ou dois Pix. No mês atual, espera o que costuma cair de hoje em diante (com 3 dias de tolerância)
+  const backs = data.transactions.filter((t) => t.refund && !t.settles && t.category === REFUND_CAT && bankIds.has(t.accountId) && last3.includes(monthKey(t.date)));
+  const backAll = backs.reduce((x, t) => x + t.amount, 0);
+  const backLate = backAll > 0 ? backs.filter((t) => dayOfIso(t.date) > today.getDate() - 3).reduce((x, t) => x + t.amount, 0) / backAll : 0;
+  const inst = s.instOverride ?? (full ? newInstallments(data) : { value: 0, n: 1 });
   const daysInCur = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
   const curLeft = (daysInCur - today.getDate()) / daysInCur;
 
-  const incomeRec = rec.filter((r) => r.income && r.amount >= 50);
+  // quem você cadastrou em "Todo mês" entra pelo valor certo, não pela média
+  const steadyFrom = (n: string) => payers.has(up(n.split("|").pop() || n));
+  const incomeRec = rec.filter((r) => r.income && r.amount >= 50 && !steadyFrom(r.name));
   // sem salário recorrente detectado: usa a média das entradas reais dos últimos 3 meses
   const incomeByMonth = last3.map((m) =>
-    data.transactions.filter((t) => bankIds.has(t.accountId) && t.amount > 0 && !isInternal(t) && monthKey(t.date) === m));
+    data.transactions.filter((t) => bankIds.has(t.accountId) && t.amount > 0 && !t.refund && !isInternal(t) && incomeMonth(t) === m && !steadyFrom(t.description)));
   const avgIncome = incomeByMonth.reduce((x, l) => x + l.reduce((y, t) => y + t.amount, 0), 0) / 3;
   const bigDays = incomeByMonth.map((l) => l.sort((a, b) => b.amount - a.amount)[0]).filter(Boolean).map((t) => dayOfIso(t.date));
   const incomeDay = bigDays.length ? bigDays.sort((a, b) => a - b)[Math.floor(bigDays.length / 2)] : 5;
-  const receivedThisMonth = data.transactions
-    .filter((t) => bankIds.has(t.accountId) && t.amount > 0 && !isInternal(t) && monthKey(t.date) === cur)
+  // o que já entrou para cada mês (o salário de janeiro pode cair em 31/12)
+  const receivedIn = (m: string) => data.transactions
+    .filter((t) => bankIds.has(t.accountId) && t.amount > 0 && !isInternal(t) && !isFuture(t) && incomeMonth(t) === m)
     .reduce((x, t) => x + t.amount, 0);
 
-  // fatura já fechada e com pagamento lançado na conta depois do fechamento = considerada paga
-  const payments = data.transactions.filter((t) => bankIds.has(t.accountId) && t.amount < 0 && /credit card payment|pagamento de fatura|FATURA|CARTAO DE CREDITO|CARTÃO DE CRÉDITO/i.test(`${t.category} ${t.description}`));
-  const billPaid = (closeDate: Date) => closeDate < today && payments.some((t) => txDate(t.date) >= closeDate);
+  const events = planEvents(s, today);
+  const hasSalary = last3.some((m) => salaryIn(data, m) > 0);
+
+  // conta fixa que na verdade é cobrada no cartão (ex.: academia): entra na fatura, não sai da conta
+  const onCard = new Map(s.bills.map((b) => [b.id, billCard(b, data)]));
+  // se você cadastrou essa fatura como conta fixa, vale o cadastro
+  const ext = externalCards(data).filter((x) => !s.bills.some((b) => b.repeat === "monthly" && b.matchKey && x.match.includes(b.matchKey)));
 
   // contas cadastradas que já aparecem pagas no extrato deste mês
   const paidKeysThisMonth = new Set(
     data.transactions.filter((t) => t.amount < 0 && monthKey(t.date) === cur && !isFuture(t)).map((t) => norm(t.merchant || t.description)),
   );
 
-  let saldo = startBalance;
-  const rows: ForecastRow[] = months.map((m) => {
+  let saldo = startBalance + (s.countSavings === false ? 0 : savings);
+  const rows: ForecastRow[] = months.map((m, idx) => {
     const isCur = m === cur;
     const detail: ForecastRow["detail"] = [];
+    const on = (day?: number) => {
+      if (!day) return undefined;
+      const n = new Date(Number(m.slice(0, 4)), Number(m.slice(5)), 0).getDate();
+      return `${m}-${String(Math.min(n, day)).padStart(2, "0")}`;
+    };
     const pending = (day: number, paid: boolean) => !isCur || (!paid && day >= today.getDate());
 
     // entradas
     if (s.incomeOverride && s.incomeOverride > 0) {
-      const v = isCur ? Math.max(0, s.incomeOverride - receivedThisMonth) : s.incomeOverride;
+      // com salário reconhecido no extrato, só ele abate da renda esperada (Pix de outras pessoas não)
+      const sal = salaryIn(data, m);
+      const v = sal >= s.incomeOverride * 0.5 ? 0 : hasSalary ? s.incomeOverride - sal : Math.max(0, s.incomeOverride - receivedIn(m));
       if (v > 0) detail.push({ label: "Renda esperada", value: v, kind: "entrada" });
     } else if (incomeRec.length) {
       for (const r of incomeRec) if (pending(r.day, r.paidThisMonth)) detail.push({ label: r.name, value: r.amount, kind: "entrada" });
     } else if (avgIncome > 0) {
-      const v = isCur ? Math.max(0, avgIncome - receivedThisMonth) : avgIncome;
+      const v = Math.max(0, avgIncome - receivedIn(m));
       if (v > 0) detail.push({ label: "Renda média dos últimos 3 meses", value: v, kind: "entrada", sub: `por volta do dia ${incomeDay} · ajuste em ⚙ → Renda mensal esperada` });
     }
+    for (const x of s.plan?.monthly || []) {
+      const v = monthlyIn(x, m, data);
+      if (v > 0) detail.push({ label: x.name, value: v, kind: x.kind === "entrada" ? "entrada" : "manual", sub: "todo mês", date: x.kind === "gasto" ? on(x.day) : undefined });
+    }
+    const owed = (data.receivables || []).filter((r) => r.left > 0.5 && receivableDue(r, today) === m);
+    const due = owed.reduce((x, r) => x + r.left, 0);
+    if (due > 0) detail.push({ label: "Reembolsos a receber", value: due, kind: "entrada", sub: owed.length === 1 ? owed[0].name : `${owed.length} gastos que você adiantou` });
     // contas fixas pagas na conta (as do cartão já entram na fatura)
     // no modo "só compromissos", contas fixas = as que você cadastrou (as detectadas viram sugestão)
     if (full)
@@ -493,10 +660,27 @@ export function cashForecast(data: FinanceData, s: Settings) {
         if (r.income || r.source !== "bank" || !pending(r.day, r.paidThisMonth)) continue;
         // já cadastrada por você: não conta de novo
         if (s.bills.some((b) => b.matchKey === r.key.slice(1) || cleanName(b.name).toUpperCase() === cleanName(r.name).toUpperCase())) continue;
-        detail.push({ label: cleanName(r.name), value: r.amount, kind: "fixa", sub: "detectada no seu histórico" });
+        detail.push({ label: cleanName(r.name), value: r.amount, kind: "fixa", sub: "detectada no seu histórico", date: on(r.day) });
       }
     // contas cadastradas manualmente
+    const home = homeCosts(s.plan, m, s.bills);
+    if (home.rent > 0) detail.push({ label: "Aluguel", value: home.rent, kind: "manual", sub: "da casa nova" });
+    if (home.other > 0) detail.push({ label: "Condomínio da casa nova", value: home.other, kind: "manual" });
     for (const b of s.bills) {
+      if (home.drop > 0 && isCondo(b)) continue; // deixou de pagar com a mudança
+      const card = onCard.get(b.id);
+      if (card && b.repeat === "monthly") {
+        if (full) continue; // já está na média de gastos do cartão
+        const c = cards.find((x) => x.account.id === card);
+        const bill = c?.bills.find((x) => keyOf(x.dueDate) === m);
+        if (!c || !bill || bill.status === "fechada") continue;
+        // cobrança que cai nesta fatura e o banco ainda não lançou
+        const word = firstWord(b.name);
+        if (bill.txs.some((t) => firstWord(t.merchant || t.description) === word)) continue;
+        if (b.until && m > b.until) continue;
+        detail.push({ label: b.name, value: b.amount, kind: "manual", sub: `cobrada no ${c.account.name}, entra na fatura de ${fmtDM(bill.dueDate)}` });
+        continue;
+      }
       if (b.repeat === "monthly") {
         if (b.until && m > b.until) continue;
         const paid = isCur && b.matchKey && paidKeysThisMonth.has(b.matchKey);
@@ -508,29 +692,71 @@ export function cashForecast(data: FinanceData, s: Settings) {
             label: b.name,
             value: b.amount,
             kind: "manual",
+            date: on(b.dueDay),
             sub: b.kind === "financiamento" ? `financiamento${left ? ` · ${left === 1 ? "última parcela" : `faltam ${left} parcelas`}` : ""}` : undefined,
           });
       } else if (b.date && monthKey(b.date) === m) {
-        if (!isCur || new Date(b.date + "T12:00:00") >= today) detail.push({ label: b.name, value: b.amount, kind: "manual" });
+        if (!isCur || new Date(b.date + "T12:00:00") >= today) detail.push({ label: b.name, value: b.amount, kind: "manual", date: b.date });
       }
     }
     // faturas que vencem no mês
     for (const c of cards)
-      for (const b of c.bills)
-        if (keyOf(b.dueDate) === m && b.dueDate >= today && b.total > 0 && !billPaid(b.closeDate))
+      for (const b of c.bills) {
+        if (keyOf(b.dueDate) !== m || b.dueDate < today) continue;
+        const label = `Fatura ${c.account.name}`;
+        if (!b.overridden && b.net < 0 && b.status === "fechada") {
+          detail.push({ label, value: 0, kind: "paga", sub: `nada a pagar: fechou com ${brl(-b.net)} de crédito, que abate da próxima` });
+          continue;
+        }
+        if (!b.overridden && b.known <= 0 && b.paid > 0) {
+          detail.push({ label, value: b.net, kind: "paga", sub: "já paga" });
+          continue;
+        }
+        if (b.total > 0)
           detail.push({
-            label: `Fatura ${c.account.name}`,
+            label,
             value: b.total,
             kind: "cartao",
+            date: on(b.dueDate.getDate()),
             sub: b.overridden
               ? "valor informado por você"
-              : `vence ${fmtDM(b.dueDate)} · já lançado ${brl(b.known, true)}${b.txs.length ? ` (compras de ${purchaseRange(b.txs)})` : ""}${
-                  b.estimated > 0 ? ` + estimativa de novas compras até o fechamento em ${fmtDM(b.closeDate)}: ${brl(b.estimated, true)}` : ""
-                }`,
+              : [
+                  `vence ${fmtDM(b.dueDate)}`,
+                  b.txs.length ? `compras de ${purchaseRange(b.txs)}` : "parcelas",
+                  b.paidEarly > 0 ? `já descontados ${brl(b.paidEarly)} pagos antes` : "",
+                  b.credit > 0 ? `já descontado crédito de ${brl(b.credit)}` : "",
+                  b.estimated > 0 ? `inclui estimativa de novas compras até ${fmtDM(b.closeDate)}: ${brl(b.estimated, true)}` : "",
+                ].filter(Boolean).join(" · "),
           });
+      }
+    // cartões que a Pluggy não traz: valor informado por você ou a média das últimas faturas pagas
+    for (const x of ext) {
+      const done = x.payments.filter((p) => p.month === m).reduce((a, p) => a + p.amount, 0);
+      if (done > 0) { detail.push({ label: `Fatura ${x.name}`, value: done, kind: "paga", sub: "já paga" }); continue; }
+      const payDay = Number(x.payments[0].date.slice(8, 10));
+      if (isCur && today.getDate() > payDay + 10) continue; // passou da época de pagar e não apareceu: não insiste
+      const own = s.billOverride?.[`${x.key}|${m}`];
+      const v = own ?? x.average;
+      if (v > 0) detail.push({ label: `Fatura ${x.name}`, value: v, kind: "cartao", date: on(Number(x.payments[0].date.slice(8, 10))), sub: own !== undefined ? "valor informado por você" : `cartão não conectado: média das últimas ${Math.min(3, x.payments.length)} faturas` });
+    }
+    // do seu planejamento: gastos e entradas fora da rotina e a parcela da dívida
+    for (const e of events) {
+      if (!eventIn(e, m) || (m <= addMonths(cur, 1) && settled(e, m, data, s.incomeOverride, events))) continue;
+      if (e.kind === "entrada") detail.push({ label: e.name, value: e.amount, kind: "entrada", sub: e.toDebt && s.plan?.debts.some((d) => d.mode !== "grandes") ? "do seu plano · vai para a dívida" : "do seu plano" });
+      else {
+        const left = eventLeft(e, data, s, today);
+        if (left > 0.5) detail.push({ label: e.name, value: left, kind: "manual", sub: left < e.amount ? `do seu plano, o resto de ${brl(e.amount)}` : "do seu plano", date: on(e.day) });
+      }
+    }
+    for (const p of planPayments(data, s, m)) detail.push({ label: p.name, value: p.value, kind: "manual", sub: "do seu plano, pagamento do empréstimo" });
+    const fresh = full ? instFlow(inst, idx) : 0;
+    if (fresh > 0.5) detail.push({ label: "Compras parceladas novas", value: fresh, kind: "cartao", sub: `se você parcelar uns ${brl(inst.value)} por mês` });
     // variáveis
     const v = isCur ? varAvg * curLeft : varAvg;
     if (v > 0) detail.push({ label: "Outros gastos da conta (média)", value: v, kind: "variavel" });
+    // o que está marcado para voltar neste mês entra no lugar da média, não por cima dela
+    const back = Math.max(0, (isCur ? Math.min(backAvg * backLate, Math.max(0, backAvg - backNow)) : backAvg) - due);
+    if (back > 0) detail.push({ label: "Reembolsos que voltam (média)", value: -back, kind: "variavel", sub: "do que você adianta para outros" });
 
     const sum = (k: string) => detail.filter((d) => d.kind === k).reduce((x, d) => x + d.value, 0);
     const entradas = sum("entrada");
@@ -543,5 +769,5 @@ export function cashForecast(data: FinanceData, s: Settings) {
     return { month: m, entradas, fixas, cartoes, manuais, variaveis, saidas, resultado: entradas - saidas, saldoFinal: saldo, detail };
   });
 
-  return { rows, startBalance, recurring: detectRecurring(data), cards, varAvg, varDetected: varSum / monthsWithData };
+  return { rows, startBalance, savings, recurring: detectRecurring(data), cards, varAvg, backAvg, inst, varDetected: varSum / monthsWithData };
 }
