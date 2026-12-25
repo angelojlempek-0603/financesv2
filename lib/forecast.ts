@@ -3,7 +3,7 @@ import type { Settings } from "./settings";
 import { EXT_CARD_CAT } from "./categorize";
 import { eventLeft, planEvents } from "./cats";
 import { eventIn, homeCosts, monthlyIn, payersOf, up, isCondo, payoffOf, salaryIn, settled } from "./debt";
-import { REFUND_CAT, brl, incomeMonth, isFuture, isInternal, monthKey } from "./analytics";
+import { REFUND_CAT, brl, catPt, incomeMonth, isFuture, isInternal, monthKey } from "./analytics";
 
 // ---------- datas ----------
 export function addMonths(key: string, n: number) {
@@ -165,6 +165,7 @@ export interface CardBill {
 /** Uma compra parcelada com parcelas ainda por cair. */
 export interface InstallmentPlan {
   description: string;
+  category: string;
   accountId: string;
   value: number; // valor da parcela
   total: number; // total de parcelas
@@ -235,7 +236,7 @@ export function cardForecast(data: FinanceData, s: Settings, months = 6): CardFo
         const unpaidPosted = g.filter((t) => !isFuture(t) && out.get(t.id)! >= first);
         const value = Math.abs(last.amount);
         const plan: InstallmentPlan = {
-          description: stripInst(last.description), accountId: a.id, value, total: N, paid: paidN, remaining: 0, totalLeft: 0, byDue: {},
+          description: stripInst(last.description), category: catPt(last.category), accountId: a.id, value, total: N, paid: paidN, remaining: 0, totalLeft: 0, byDue: {},
         };
         for (const t of unpaidPosted) {
           const k = out.get(t.id)!;

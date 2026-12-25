@@ -647,7 +647,7 @@ export function planTips(data: FinanceData, s: Settings, live: PlanRow[], tr: Tr
 }
 
 /** Gasto do dia a dia: sem contas fixas, parcelas, vale, imposto nem viagem. É o que o limite do mês mede. */
-function isDaily(data: FinanceData, s: Settings) {
+export function isDaily(data: FinanceData, s: Settings) {
   const type = new Map(data.accounts.map((a) => [a.id, a.type]));
   const fixed = new Set(s.bills.map((b) => b.matchKey).filter(Boolean));
   const names = new Set(s.bills.map((b) => descKey(b.name)));

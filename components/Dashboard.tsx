@@ -16,7 +16,8 @@ import { ClosingMini } from "./Fechamento";
 import { ReceivableCard } from "./Extras";
 import { CatsCard, TripMini, useBulk } from "./Categorias";
 import { keepRecords, pixPeople } from "@/lib/plan";
-import { BudgetCard, DuesCard, PlanMini } from "./Acompanhar";
+import { DuesCard, PlanMini } from "./Acompanhar";
+import { FocusCard } from "./Foco";
 import { BenefitEntrySheet } from "./Beneficio";
 import { useTheme, type ThemeMode } from "@/lib/theme";
 import Config, { leftFromUntil } from "./Config";
@@ -218,7 +219,7 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
               </ul>
             </details>
           )}
-          {view && tab === "resumo" && <Resumo data={view} settings={settings} setSettings={setSettings} onSync={sync} goPrev={() => go("previsao")} goInvest={() => go("invest")} goMetas={() => go("metas")} goPlano={() => { setMetasPart("plano"); go("metas"); }} goFechamento={() => { setMetasPart("fechamento"); go("metas"); }} onBenefit={() => setBenefitOpen("")} />}
+          {view && tab === "resumo" && <Resumo data={view} settings={settings} setSettings={setSettings} openExtrato={openExtrato} onSync={sync} goPrev={() => go("previsao")} goInvest={() => go("invest")} goMetas={() => go("metas")} goPlano={() => { setMetasPart("plano"); go("metas"); }} goFechamento={() => { setMetasPart("fechamento"); go("metas"); }} onBenefit={() => setBenefitOpen("")} />}
           {view && tab === "metas" && <Metas key={metasPart} start={metasPart} data={view} settings={settings} setSettings={setSettings} />}
           {view && tab === "gastos" && <Gastos data={view} settings={settings} setSettings={setSettings} openExtrato={openExtrato} openConfig={() => go("metas")} onEdit={setEditTx} onBenefit={(k?: string) => setBenefitOpen(k || "")} />}
           {view && tab === "cartoes" && <Cartoes data={view} settings={settings} setSettings={setSettings} openConfig={() => go("config")} />}
@@ -258,8 +259,8 @@ export default function Dashboard({ canLogout }: { canLogout: boolean }) {
 }
 
 // ---------------- RESUMO ----------------
-function Resumo({ data, settings, onSync, goPrev, goInvest, goMetas, goPlano, goFechamento, onBenefit, setSettings }: {
-  data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void; onSync: () => void; goPrev: () => void; goInvest: () => void; goMetas: () => void; goPlano: () => void; goFechamento: () => void; onBenefit: () => void;
+function Resumo({ data, settings, openExtrato, onSync, goPrev, goInvest, goMetas, goPlano, goFechamento, onBenefit, setSettings }: {
+  data: FinanceData; settings: Settings; setSettings: (fn: (s: Settings) => Settings) => void; openExtrato: (f: { category?: string; months?: string[] }) => void; onSync: () => void; goPrev: () => void; goInvest: () => void; goMetas: () => void; goPlano: () => void; goFechamento: () => void; onBenefit: () => void;
 }) {
   const ins = useMemo(() => buildInsights(data, settings), [data, settings]);
   const [allIns, setAllIns] = useState(false);
@@ -297,11 +298,11 @@ function Resumo({ data, settings, onSync, goPrev, goInvest, goMetas, goPlano, go
         </div>
       </section>
 
+      <FocusCard data={data} settings={settings} onOpen={(category) => openExtrato({ category })} onGoals={goMetas} />
       <ClosingMini data={data} settings={settings} onOpen={goFechamento} />
       <TripMini data={data} settings={settings} setSettings={setSettings} />
       <ReceivableCard data={data} settings={settings} setSettings={setSettings} mini />
       <PlanMini data={data} settings={settings} onOpen={goPlano} />
-      <BudgetCard data={data} settings={settings} />
       <DuesCard data={data} settings={settings} />
 
       <section className="card">

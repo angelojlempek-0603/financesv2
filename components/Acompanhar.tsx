@@ -6,7 +6,7 @@ import type { FinanceData } from "@/lib/types";
 import type { Settings } from "@/lib/settings";
 import { brl, monthLabel } from "@/lib/analytics";
 import { keyOf } from "@/lib/forecast";
-import { EMPTY_PLAN, SLACK, monthBudget, nextDues, payoffOf, planBase, simulate, track, type Tip, type Track } from "@/lib/plan";
+import { EMPTY_PLAN, SLACK, nextDues, payoffOf, planBase, simulate, track, type Tip, type Track } from "@/lib/plan";
 import { C, ChartTip, axisProps, yFmt } from "./ui";
 
 export const TRACK_LABEL = { ok: "Dentro do plano", atencao: "Um pouco abaixo", fora: "Fora do plano", parado: "Sem dados novos" } as const;
@@ -112,35 +112,6 @@ export function TipsCard({ tips }: { tips: Tip[] }) {
           </li>
         ))}
       </ul>
-    </section>
-  );
-}
-
-/** Quanto ainda cabe no mês sem sair do plano. */
-export function BudgetCard({ data, settings }: { data: FinanceData; settings: Settings }) {
-  const b = useMemo(() => monthBudget(data, settings), [data, settings]);
-  if (!b) return null;
-  if (b.starts)
-    return (
-      <section className="card">
-        <h2>Seu limite a partir do mês que vem</h2>
-        <div className="bd-n"><b>{brl(b.limit)}</b><span className="muted small">uns {brl(b.perDay)} por dia</span></div>
-        <p className="muted xsmall">Mercado, restaurante, combustível, compras e Pix do dia a dia{b.extra > 0 ? `, já com ${brl(b.extra)} do que você planejou` : ""}. Sua média tem sido {brl(b.avg)}. Contas fixas, parcelas e vale ficam fora.</p>
-      </section>
-    );
-  const used = b.limit > 0 ? b.spent / b.limit : 1;
-  const n = new Date();
-  const passed = n.getDate() / new Date(n.getFullYear(), n.getMonth() + 1, 0).getDate();
-  const cls = b.left < 0 ? "bad" : used > passed + 0.1 ? "warn" : "ok";
-  return (
-    <section className="card">
-      <div className="row-between"><h2>Quanto ainda cabe este mês</h2><span className={`badge ${cls}`}>{b.left < 0 ? "passou" : cls === "warn" ? "acelerado" : "no ritmo"}</span></div>
-      <div className="bd-n">
-        <b className={b.left < 0 ? "neg" : ""}>{b.left < 0 ? `${brl(-b.left)} a mais` : `${brl(b.perDay)} por dia`}</b>
-        <span className="muted small">{b.left < 0 ? "que o limite do plano" : `restam ${brl(b.left)} para ${b.days} ${b.days === 1 ? "dia" : "dias"}`}</span>
-      </div>
-      <div className="bd-track"><div className={cls} style={{ width: `${Math.min(100, used * 100)}%` }} /><i style={{ left: `${passed * 100}%` }} /></div>
-      <p className="muted xsmall">Gastou {brl(b.spent)} de {brl(b.limit)}{b.extra > 0 ? ` (com ${brl(b.extra)} do que você planejou)` : ""}. O traço marca o dia de hoje. Contas fixas, parcelas e vale ficam fora.</p>
     </section>
   );
 }
